@@ -150,6 +150,7 @@ function ballLabel(b, runs, extraRuns) {
  *   runType: 'bat' | 'bye' | 'legbye',
  *   dismissal: null | { type, batter, fielder, end: 'striker'|'nonStriker' (run outs) },
  *   shot, speedKph, ... (descriptive only)
+ *   wagon: { x, z } | null — where a hit went (delivery frame), kept in the ball log for the wagon wheel
  * }
  * Returns a list of events. Mutates inn.
  */
@@ -260,7 +261,10 @@ export function applyBall(inn, ball) {
   const label = ballLabel({ ...b, dismissal }, runs, b.extra === 'wide' ? 1 + runs : runs);
   const entry = { label, runs: total, legal, extra: b.extra, boundary, wicket: !!dismissal, bowler: inn.currentBowler, striker: strikerId };
   inn.thisOver.push(entry);
-  inn.ballLog.push({ ...entry, over: Math.floor((inn.legalBalls - (legal ? 1 : 0)) / BALLS_PER_OVER), desc: b.desc || '' });
+  const log = { ...entry, over: Math.floor((inn.legalBalls - (legal ? 1 : 0)) / BALLS_PER_OVER), desc: b.desc || '', bat: runType === 'bat' ? runs : 0 };
+  // where a scoring hit went (wagon wheel), delivery frame x/z
+  if (runType === 'bat' && runs > 0 && b.wagon && Number.isFinite(b.wagon.x) && Number.isFinite(b.wagon.z)) log.wg = [b.wagon.x, b.wagon.z];
+  inn.ballLog.push(log);
 
   // --- end of innings?
   if (inn.wickets >= inn.maxWickets) endInnings(inn, 'allout', events);

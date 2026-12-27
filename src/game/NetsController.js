@@ -78,7 +78,6 @@ export class NetsController {
     app.stadium.setSightscreens('black');
     app.view.bind(this.sim, { battingTeam: app.team, bowlingTeam: NETS_TEAM });
     app.cameras.set('batting', {}, cut);
-    this.hud.setEnd(`Nets · ${this.bowler.name} (${BOWLING_TYPES[cfg.type].label})`);
     this.hud.timing(null);
     this.hud.hideBanner();
     this.hud.prompt(null);

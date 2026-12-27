@@ -55,6 +55,19 @@ test('drives finish high; defensive shots stay down', () => {
   for (const s of ['defend', 'defendBack']) assert.ok(sample('shot_' + s, 0.6).bat.H[1] < 1.4, `${s} dead bat`);
 });
 
+test('the bat stays in sight from the bowler\'s end: grounded out in front of the pads, then picked up over the shoulder', () => {
+  // +x points at the bowler, +z is the way the batter faces (the off side); the front knee is about 0.2 m in front
+  for (const t of [0, 0.3, 1.2]) {
+    const { bat } = sample('stance', t);
+    assert.ok(bat.H[2] > 0.3 && bat.T[2] > 0.35, `stance: bat out in front of the knees (handle z=${bat.H[2].toFixed(2)}, toe z=${bat.T[2].toFixed(2)})`);
+  }
+  for (const [clip, t] of [['trigger', 0.75], ['backlift', 0.4]]) {
+    const { bat } = sample(clip, t);
+    assert.ok(bat.T[1] > 1.6, `${clip}: toe up above the shoulders (y=${bat.T[1].toFixed(2)})`);
+    assert.ok(bat.T[2] > 0.35, `${clip}: raised out towards the slips, not straight back behind the body (z=${bat.T[2].toFixed(2)})`);
+  }
+});
+
 test('blending fades leg IK out and keeps the foot targets until it is off', () => {
   const a = sample('stance', 0), b = sample('runBat', 0);
   assert.equal(b.legIK, 0);

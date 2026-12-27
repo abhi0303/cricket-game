@@ -192,31 +192,34 @@ const STANCE = {
   poleL: [0.9, -0.5, 0.2], poleR: [-0.4, -1, 0],
   bat: BAT([0.05, 0.8, 0.2], [0.12, 1, -0.14], [1, 0, 0.2]),
 };
-// Trigger + backlift: back foot back and across, bat up towards the slips with an open face.
+// Trigger + backlift: back foot back and across, bat up towards the slips with an open face (the toe above the
+// helmet and out to the off side, so it shows over the shoulder from the bowler's end).
 const BACKLIFT = {
   ...STANCE, ftL: FT(0.19, 0.05, 12, 0.015), ftR: FT(-0.25, 0.07, -3),
   root: [-0.03, -0.095, -0.01], torso: [24, 2, 0], head: [-20, 74, -4],
   poleL: [1, -0.3, 0.3], poleR: [-0.8, -0.6, 0],
-  bat: BAT([-0.12, 1.12, 0.2], [0.55, -0.8, 0.12], [0.1, 0.25, 1]),
+  bat: BAT([-0.12, 1.12, 0.22], [0.49, -0.84, -0.23], [0.1, 0.25, 1]),
 };
 
 // Waiting at the crease: side-on, knees flexed and weight forward on the balls of the feet, a slight bend at
-// the hips, head level and turned to the bowler; hands low in front of the back thigh, the bat grounded just
-// in front of the back toe, face open towards the bowler.
+// the hips, head level and turned to the bowler; hands together in front of the front thigh, the bat grounded in
+// front of the toes between the feet, face open towards the bowler. Out in front of the knees, not behind the
+// front pad, so the bat is in sight from the bowler's end (the TV camera).
 const GUARD = {
   ...STANCE,
   root: [-0.03, -0.17, -0.08], hips: [4, 6, 0], torso: [28, 10, -2], head: [-26, 72, -4],
   thighL: [-34, 0, 13], shinL: [52, 0, 0], thighR: [-32, 0, -13], shinR: [50, 0, 0],
   poleL: [0.9, -0.6, 0.25], poleR: [-0.4, -1, 0.15],
-  bat: BAT([-0.03, 0.81, 0.19], [0.26, 1, -0.06], [0.7, 0, 0.7]),
+  bat: BAT([0.0, 0.84, 0.34], [0.14, 1, -0.12], [0.85, 0, 0.5]),
 };
 // The pick-up as the bowler reaches the crease (the "trigger"): hands up to the waist in front of the back hip,
-// the bat raised behind, roughly level and pointing back at the keeper, face open.
+// the bat raised up and back towards the slips, face open: it shows over the shoulder from the bowler's end
+// (pointing straight back at the keeper it would be hidden behind the body).
 const RAISED = {
   ...GUARD,
   root: [-0.03, -0.17, -0.08], torso: [31, 4, -2], head: [-30, 74, -4],
   poleL: [0.5, -0.85, 0.15], poleR: [-0.5, -0.9, -0.05],
-  bat: BAT([-0.1, 0.92, 0.17], [0.9, -0.14, 0.05], [0.05, -0.2, 1]),
+  bat: BAT([-0.08, 0.98, 0.3], [0.45, -0.86, -0.24], [0.3, 0.2, 1]),
 };
 /** The waiting routine: tap the bat at the crease two or three times, then a pause (repeats every 2.4 s). */
 const TAP = { period: 2.4, taps: [0, 0.5, 1.0], dur: 0.32, lift: 0.09 };

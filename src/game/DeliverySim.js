@@ -153,6 +153,8 @@ export class DeliverySim {
     this.lastRunDecisionT = -1;
     this.ball = { state: 'hand', p: { x: 0, y: 1, z: -20 }, holder: null };
     this.bat = null;            // batted path
+    this.hitPath = null;        // the path straight off the bat (before any fumble or drop)
+    this.wagonAt = null;        // where a hit went (first fielded, or over the rope), for the wagon wheel
     this.intercept = null;
     this.cover = { striker: null, nonStriker: null };   // fielders covering the stumps for the keeper / bowler
     this.awaitThrow = null;
@@ -728,6 +730,7 @@ export class DeliverySim {
     this.ball.holder = null;
     this.ball.heldAtEnd = null;
     this.bat = simulateBattedBall(p, v, { startT: Math.min(startT, this.t), alreadyBounced });
+    if (this.contactMade && !this.hitPath) this.hitPath = this.bat;
     // Bowler and keeper move to the stumps for a throw.
     this.keeper.target = { ...STUMPS_SPOT.striker };
     this.bowler.target = { ...STUMPS_SPOT.nonStriker };
@@ -870,6 +873,7 @@ export class DeliverySim {
   onIntercept(ic) {
     if (this.ball.state !== 'batted') return;
     const f = ic.f;
+    if (this.contactMade && !this.wagonAt) this.wagonAt = { x: ic.p.x, z: ic.p.z };
     // The fielder is at the ball, facing it: just behind it for a catch or pickup; a dive covers the last metre or so.
     const yaw = takeYaw(f, ic.p, ic.v);
     if (ic.dive) {
@@ -1117,6 +1121,7 @@ export class DeliverySim {
 
   onBoundary(b) {
     this.boundary = b.runs;
+    if (this.contactMade) this.wagonAt = { x: b.p.x, z: b.p.z };
     this.ball.p = { ...b.p };
     this.emit('boundary', { runs: b.runs });
     this.desc = b.runs === 6 ? `SIX! ${this.desc}` : `FOUR! ${this.desc}`;
@@ -1359,7 +1364,18 @@ export class DeliverySim {
       effort: 1 + (this.plan?.power || 0) * 0.5,
       fielderName: this.fieldedBy?.player?.name || null,
       highlight: this.dismissal ? 'wicket' : this.boundary === 6 ? 'six' : this.boundary === 4 ? 'four' : null,
+      wagon: this.wagonPoint(),
     };
+  }
+
+  /**
+   * Where a hit went, for the wagon wheel (delivery frame, ground x/z): where it was first fielded or crossed the
+   * rope, else where the ball off the bat came to rest. Null when the bat never touched it.
+   */
+  wagonPoint() {
+    if (!this.contactMade) return null;
+    const p = this.wagonAt || this.hitPath?.p[this.hitPath.p.length - 1] || this.contactAt;
+    return p ? { x: Math.round(p.x * 10) / 10, z: Math.round(p.z * 10) / 10 } : null;
   }
 
   /** Skip to the end of the ball (animation interrupted): AI makes any pending choices. */

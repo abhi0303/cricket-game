@@ -6,7 +6,7 @@ import { BOWLING_TYPES, ROLE_SHORT } from '../game/PlayerAttributes.js';
 import { FIELD_PRESETS } from '../game/FieldPlacements.js';
 import { finalOversFor } from '../game/SkipSim.js';
 import { ordinal } from '../game/MatchEngine.js';
-import { FieldMap, fieldCounts, chartColor } from './FieldMap.js';
+import { FieldMap, chartColor } from './FieldMap.js';
 import { projectionField } from '../game/NetsSim.js';
 import { BATTER_X, STANCE_Z } from '../game/ShotModel.js';
 
@@ -18,7 +18,9 @@ const HUD_COMMON = `
       <div class="replay-tag hidden"></div>`;
 
 const HINT_TITLE = { batting: 'Batting', bowling: 'Bowling', fielding: 'Fielding', between: 'Between balls' };
-const HUD_TOP_LEFT = `<div class="hud-tl"><button class="hud-btn" data-hud="pause" aria-label="Pause">❚❚</button><div class="hud-cap"><span class="hud-end"></span><span class="hud-last"></span><span class="hud-drs"></span></div></div>`;
+// Top left: only the pause button (the match details live in the score strip at the bottom).
+const HUD_TOP_LEFT = `<div class="hud-tl"><button class="hud-btn" data-hud="pause" aria-label="Pause">❚❚</button></div>`;
+const speedChip = r => (r?.speedKph ? `<span class="tv-speed" title="Last ball">${r.speedKph}<small> km/h</small></span>` : '');
 
 export class HUD {
   /** nets: the net-practice layout (bowler card and session stats instead of field chart and scorecard). */
@@ -29,7 +31,7 @@ export class HUD {
     if (nets) {
       root.innerHTML = `${HUD_TOP_LEFT}
       <div class="hud-right">
-        <div class="fieldmap"><canvas aria-label="Standard field"></canvas><div class="fm-caption"><span class="fm-name"></span><span class="fm-count"></span></div></div>
+        <div class="fieldmap"><canvas aria-label="Standard field"></canvas></div>
         <div class="nets-card"></div>
         <div class="hints"></div>
       </div>${HUD_COMMON}
@@ -40,17 +42,17 @@ export class HUD {
         <div class="nb-stat"><span>4s · 6s</span><b class="nb-bnd">0 · 0</b></div>
         <div class="nb-stat"><span>Out</span><b class="nb-outs">0</b></div>
         <div class="nb-stat"><span>Middled</span><b class="nb-mid">–</b></div>
-        <div class="nb-hist"><span class="tv-lab">LAST BALLS</span><span class="nb-chips"></span></div>
+        <div class="nb-hist"><span class="tv-lab">LAST BALLS</span><span class="nb-chips"></span><span class="nb-speed"></span></div>
       </div>`;
       this.q = sel => root.querySelector(sel);
       this.map = new FieldMap(this.q('.fieldmap canvas'));
       return;
     }
-    // Layout: pause + end caption top-left; field chart with the controls under it top-right;
-    // a broadcast-style score strip along the bottom.
+    // Layout: the pause button top-left; the field chart (just the circle) with the controls under it top-right;
+    // a broadcast-style score strip along the bottom with everything else (the day's overs, the last ball's speed).
     root.innerHTML = `${HUD_TOP_LEFT}
       <div class="hud-right">
-        <div class="fieldmap"><canvas aria-label="Field placings"></canvas><div class="fm-caption"><span class="fm-name"></span><span class="fm-count"></span></div></div>
+        <div class="fieldmap"><canvas aria-label="Field placings"></canvas></div>
         <div class="hints"></div>
       </div>${HUD_COMMON}
       <div class="auto-badge hidden"><b>AUTO-PLAY</b> <span>The AI is playing for you · pause to take control</span></div>
@@ -104,12 +106,12 @@ export class HUD {
     this.set('.tv-score', `${inn.runs}-${inn.wickets}`);
     let status;
     if (engine.isTest) {
-      // Test: overs without a limit; the lead/trail (or the target) and the day of the match.
+      // Test: overs without a limit; the run rate, lead/trail or target, the day and the overs left in it.
       this.set('.tv-ov', `${oversString(inn.legalBalls)}<small> ov</small>`);
       const lead = sit.lead;
       const state = inn.target != null ? (sit.need <= 0 ? 'TARGET REACHED' : `NEED ${sit.need} TO WIN`)
-        : sit.innings === 1 ? `1ST INNINGS · RR ${sit.crr.toFixed(2)}` : lead > 0 ? `LEAD BY ${lead}` : lead < 0 ? `TRAIL BY ${-lead}` : 'SCORES LEVEL';
-      status = `${state} · DAY ${sit.day}`;
+        : sit.innings === 1 ? `RR ${sit.crr.toFixed(2)}` : lead > 0 ? `LEAD BY ${lead}` : lead < 0 ? `TRAIL BY ${-lead}` : 'SCORES LEVEL';
+      status = `${state} · DAY ${sit.day} · <b class="tv-left">${sit.oversLeftToday} OV LEFT</b>`;
     } else {
       this.set('.tv-ov', `${oversString(inn.legalBalls)}<small>/${inn.maxOvers}</small>`);
       if (inn.target != null) {
@@ -117,7 +119,7 @@ export class HUD {
       } else status = `RUN RATE ${sit.crr.toFixed(2)}`;
       if (inn.freeHit) status = `<b class="tv-fh">FREE HIT</b> ${status}`;
     }
-    this.set('.tv-status', status);
+    this.set('.tv-status', `<span class="tv-st">${status}</span>`);
     const bline = (id, star) => {
       if (!id) return '';
       const p = engine.player(id), s = inn.batters[id];
@@ -126,17 +128,16 @@ export class HUD {
     this.set('.tv-striker', bline(inn.striker, true));
     this.set('.tv-non', bline(inn.nonStriker, false));
     const chips = inn.thisOver.map(b => `<span class="tv-ball ${b.wicket ? 'w' : b.boundary === 6 ? 's' : b.boundary === 4 ? 'f' : b.extra ? 'x' : b.runs ? 'r' : 'd'}">${b.label === '0' || b.label === '•' ? '•' : esc(b.label)}</span>`).join('');
-    this.set('.tv-thisover', `<span class="tv-lab">THIS OVER</span>${chips}`);
+    this.set('.tv-thisover', `<span class="tv-lab">THIS OVER</span>${chips}${speedChip(lastBall)}`);
     const bw = engine.bowler || (inn.lastOverBowler && engine.player(inn.lastOverBowler));
     if (bw) {
       const s = inn.bowlers[bw.id] || { balls: 0, maidens: 0, runs: 0, wickets: 0 };
       this.set('.tv-bowler', `<span class="tv-nm">${upper(bw.name.split(' ').slice(-1)[0])}</span><span class="tv-fig">${s.wickets}-${s.runs}</span><span class="tv-bl">${oversString(s.balls)}</span>`);
     }
-    if (lastBall) this.set('.hud-last', lastBall.speedKph ? `Last ball: ${esc(lastBall.deliveryType)} · ${lastBall.speedKph} km/h · ${esc(lastBall.lengthClass)}` : '');
   }
 
   /** Field chart (see FieldMap): the field, the batter's aim while a shot is lined up, and the ball's track once hit. */
-  fieldMap(sim, up, presetLabel, aim = null) {
+  fieldMap(sim, up, aim = null) {
     if (!sim || !this.map) return;
     const ball = sim.phase === 'inplay' || sim.phase === 'dead' ? sim.ball?.p : null;
     const onField = ball && Math.hypot(ball.x, ball.z) < 70 ? ball : null;
@@ -146,9 +147,6 @@ export class HUD {
       trail: sim.contactAt && onField && sim.ball.state !== 'thrown' && !sim.ball.holder ? { from: sim.contactAt, to: onField } : null,
       fieldColor: chartColor(this.bowl?.primary, this.bowl?.secondary), batColor: chartColor(this.bat?.primary, this.bat?.secondary),
     });
-    const n = fieldCounts(sim.fielders);
-    this.set('.fm-name', esc(presetLabel || 'Field'));
-    this.set('.fm-count', `Off ${n.off} · Leg ${n.leg} · In ${n.inside}`);
   }
 
   /** Nets: the standard field the shots are scored against, the aim, and where the last shot would have gone. */
@@ -161,15 +159,10 @@ export class HUD {
       batters: [{ x: BATTER_X + (sim.guard || 0), z: STANCE_Z }], ball: null, up, aim, trail,
       fieldColor: '#3a86ff', batColor: chartColor(this.bat?.primary, this.bat?.secondary),
     });
-    const n = fieldCounts(fielders);
-    this.set('.fm-name', sim.kind === 'spin' ? 'Standard field (spin)' : 'Standard field');
-    this.set('.fm-count', `Off ${n.off} · Leg ${n.leg} · In ${n.inside}`);
   }
 
-  setEnd(text) { this.set('.hud-end', esc(text)); }
-
   /**
-   * Net practice: the session strip (stats and the last few balls), the bowler card and the last-ball caption.
+   * Net practice: the session strip (stats, the last few balls and the last ball's speed) and the bowler card.
    * stats = NetsConfig stats, card = [[label, value]…], last = sim result of the last ball (or null).
    */
   updateNets(stats, bowlerLabel, card, last = null) {
@@ -182,7 +175,7 @@ export class HUD {
     this.set('.nb-mid', stats.shots ? `${Math.round(stats.middled / stats.shots * 100)}%` : '–');
     this.set('.nb-chips', stats.history.map(c => `<span class="tv-ball ${chipClass(c)}">${esc(c)}</span>`).join(''));
     this.set('.nets-card', `<div class="nc-title">Bowler</div>${card.map(([k, v]) => `<div class="nc-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}`);
-    this.set('.hud-last', last?.speedKph ? `Last ball: ${esc(last.deliveryType)} · <b>${last.speedKph} km/h</b> · ${esc(last.lengthClass)}` : '');
+    this.set('.nb-speed', speedChip(last));
   }
 
   banner(main, sub = '', kind = '') {
@@ -232,8 +225,6 @@ export class HUD {
     this.set('.drs-rows', (o.rows || []).map(r => `<div class="drs-row"><span>${esc(r.label)}</span><b class="${r.tone}">${esc(r.value)}</b></div>`).join(''));
     this.set('.drs-final', o.final ? `<div class="drs-dec ${o.final.tone}">${esc(o.final.text)}</div><div class="drs-why">${esc(o.final.sub)}</div>` : '');
   }
-  /** Reviews left for each side, e.g. "DRS  MCC ●●● · RBR ●●○". */
-  drsCount(html) { this.set('.hud-drs', html); }
 
   replayTag(text) { this.show('.replay-tag', !!text); if (text) this.set('.replay-tag', `<i></i>${esc(text)}`); }
   autoBadge(on) { this.show('.auto-badge', on); }
@@ -279,6 +270,7 @@ export function pauseHTML(engine, { auto = false, userBowling = false } = {}) {
             : userBowling ? [['skip', 'Skip bowling', s.target != null ? 'The final overs or the result' : 'Simulate the rest of this innings']] : []),
         ])}
         <button class="btn" data-ov="scorecard">Scorecard</button>
+        <button class="btn" data-ov="stats">Statistics<small>Partnerships and wagon wheels</small></button>
         <button class="btn" data-ov="controls">Controls</button>
         <button class="btn" data-ov="settings">Settings</button>
         <button class="btn ghost" data-ov="quit">Save &amp; quit to menu</button>
@@ -287,7 +279,8 @@ export function pauseHTML(engine, { auto = false, userBowling = false } = {}) {
     </div>`;
 }
 
-/** At-a-glance match state for the pause menu: score, the chase or lead, the batters in, the bowler, this over. */
+const dots = n => '●'.repeat(Math.max(0, n)) + '○'.repeat(Math.max(0, 3 - n));
+/** At-a-glance match state for the pause menu: score, the chase or lead, the batters in, the bowler, this over, reviews. */
 export function matchSummaryHTML(engine) {
   const inn = engine.innings;
   if (!inn) return '';
@@ -311,6 +304,7 @@ export function matchSummaryHTML(engine) {
       <div class="ps-note">Partnership ${inn.partnership.runs} (${inn.partnership.balls})${last ? ` · last wicket ${esc(engine.player(last.batter)?.name || '')} at ${last.runs}` : ''}</div></div>
     ${bw ? `<div class="ps-sec"><div class="ps-lab">Bowling · ${esc(bowl.short)}</div><div class="ps-row"><span>${esc(bw.name)}</span><b>${bs.wickets}-${bs.runs}</b><small>(${oversString(bs.balls)})</small></div></div>` : ''}
     <div class="ps-sec"><div class="ps-lab">This over</div><div class="ps-over">${chips || '<span class="muted">New over</span>'}</div></div>
+    ${engine.reviewsLeft ? `<div class="ps-sec"><div class="ps-lab">DRS reviews left</div><div class="ps-drs">${esc(bat.short)} <i>${dots(engine.reviewsLeft('bat'))}</i> · ${esc(bowl.short)} <i>${dots(engine.reviewsLeft('bowl'))}</i></div></div>` : ''}
   </div>`;
 }
 

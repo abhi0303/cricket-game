@@ -5,7 +5,6 @@ import { buildDeliverySim, ensureBowler } from './MatchSim.js';
 import { chooseBowler } from '../ai/BowlingAI.js';
 import { deliveryTypesFor, PITCH } from './BallPhysics.js';
 import { PHYSICS, lengthDef, defaultLengthTarget, clampToLength } from './PhysicsConfig.js';
-import { FIELD_PRESETS } from './FieldPlacements.js';
 import { BOWLING_TYPES } from './PlayerAttributes.js';
 import { RNG, clamp } from '../utils/Random.js';
 import { HUD, renderOverlay, hideOverlay, pauseHTML, bowlerSelectHTML, inningsBreakHTML, resultHTML, scorecardHTML, settingsHTML, skipHTML, simulatingHTML, updateSimulating, testBreakHTML, stumpsHTML } from '../ui/HUD.js';
@@ -15,6 +14,7 @@ import { ballWear } from '../scene/BallLook.js';
 import { ReviewView } from '../scene/ReviewView.js';
 import { reviewVerdict, aiWantsReview, applyVerdict, VERDICT_TEXT, verdictTone } from './DRS.js';
 import { reviewPromptHTML } from '../ui/HUD.js';
+import { statsHTML, paintStats } from '../ui/StatsView.js';
 import { esc, toast, moveFocus, adjustFocused } from '../ui/UI.js';
 import { BATTING_VIEWS, BOWLING_VIEWS, viewEnd, normalizeBattingView, normalizeBowlingView, staysNearBat } from '../scene/CameraPoses.js';
 import { applyBattingInput, SHOT_HINTS } from './BattingInput.js';
@@ -89,7 +89,7 @@ export class MatchController {
       const id = chooseBowler({ engine: e, eligible: e.eligibleBowlers(), rng: this.rng });
       e.setBowler(id);
       const p = e.player(id);
-      if (inn.legalBalls > 0 || inn.overs.length) toast(`Over ${inn.overs.length + 1}: <b>${esc(p.name)}</b> (${esc(BOWLING_TYPES[p.bowlingType].label)})`, 2400);
+      if (inn.legalBalls > 0 || inn.overs.length) toast(`Over ${inn.overs.length + 1}: <b>${esc(p.name)}</b> (${esc(BOWLING_TYPES[p.bowlingType].label)}) from the ${END_NAMES[inn.overs.length % 2]}`, 2400);
     }
     this.setupBall();
   }
@@ -131,8 +131,6 @@ export class MatchController {
     app.view.bind(sim, { battingTeam: e.battingTeam, bowlingTeam: e.bowlingTeam });
     app.view.aim.userHidden = !this.settings.aimMarker;
     app.cameras.set(userBatting ? 'batting' : 'bowling', { phase: 'aim' }, true);
-    const sit = e.situation();
-    this.hud.setEnd(`${sim.bowlerP.name} from the ${END_NAMES[endIdx]}${e.isTest ? ` · Day ${sit.day}, session ${sit.session} · ${sit.oversLeftToday} ov left today` : ''}`);
     this.hud.updateScore(e, this.lastResult);
     this.hud.timing(null);
     this.hud.hideBanner();
@@ -652,16 +650,10 @@ export class MatchController {
     if (this.timingShownAt >= 0 && sim.t - this.timingShownAt > 2.2) { hud.timing(null); this.timingShownAt = -1; }
     hud.autoBadge(this.auto && this.state !== 'replay' && this.state !== 'review');
     this.app.hudRoot.classList.toggle('no-hints', this.settings.hints === 'off');
-    const inn = this.engine.innings;
-    if (inn) {
-      const dots = n => '●'.repeat(n) + '○'.repeat(Math.max(0, 3 - n));
-      const bat = this.engine.battingTeam, bowl = this.engine.bowlingTeam;
-      hud.drsCount(`<b>DRS</b>${esc(bat.short)} <i>${dots(this.engine.reviewsLeft('bat'))}</i> · ${esc(bowl.short)} <i>${dots(this.engine.reviewsLeft('bowl'))}</i>`);
-    }
     if (this.state === 'review') { hud.meter(null); hud.prompt(null); hud.hints(input, 'between', [['continue', 'Skip to the decision'], ['pause', 'Pause']]); return; }
     // Field chart turned to match the player's camera: from the bowler's end the striker is at the top.
     const view = this.userBatting ? this.app.cameras.battingView : this.app.cameras.bowlingView;
-    hud.fieldMap(sim, viewEnd(view) === 'bowler' ? 1 : -1, FIELD_PRESETS[sim.fieldPreset]?.label, this.state === 'ball' && this.userBatting ? this.aim : null);
+    hud.fieldMap(sim, viewEnd(view) === 'bowler' ? 1 : -1, this.state === 'ball' && this.userBatting ? this.aim : null);
     if (this.state === 'between' || this.state === 'replay') {
       hud.meter(null);
       hud.prompt(null);
@@ -733,10 +725,29 @@ export class MatchController {
       else if (act === 'skip') this.showSkip();
       else if (act === 'declare') this.declareInnings();
       else if (act === 'scorecard') renderOverlay(this.overlay, `<h2>Scorecard</h2><div class="sc-scroll">${scorecardHTML(this.engine)}</div><div class="ov-actions"><button class="btn primary" data-ov="back">Back</button></div>`, () => this.showPause());
+      else if (act === 'stats') this.showStats();
       else if (act === 'controls') renderOverlay(this.overlay, this.app.controlsSummaryHTML(), () => this.showPause());
       else if (act === 'settings') this.showSettings();
       else if (act === 'quit') { this.app.saveMatch(this.engine); this.app.exitMatch(); }
     });
+  }
+
+  /**
+   * Statistics from the pause menu: partnerships or a wagon wheel (whole side or one batter) for any innings.
+   * Each choice re-renders the screen; the focus stays on the button just used, for controller navigation.
+   */
+  showStats(sel = { tab: 'partnerships', inn: this.engine.state.innings.length - 1, batter: null }, focus = null) {
+    const e = this.engine;
+    renderOverlay(this.overlay, statsHTML(e, sel), (act, b) => {
+      const id = b.dataset.id;
+      if (act === 'back') this.showPause();
+      else if (act === 'stTab') this.showStats({ ...sel, tab: id }, { act, id });
+      else if (act === 'stInn') this.showStats({ ...sel, inn: Number(id), batter: null }, { act, id });
+      else if (act === 'stBat') this.showStats({ ...sel, batter: id || null }, { act, id });
+    });
+    // the wagon wheel turned like the field chart for the batting camera (striker at the top from the bowler's end)
+    paintStats(this.overlay, e, sel, { up: viewEnd(this.app.cameras.battingView) === 'bowler' ? 1 : -1 });
+    if (focus) this.overlay.querySelector(`[data-ov="${focus.act}"][data-id="${CSS.escape(focus.id)}"]`)?.focus();
   }
 
   showSettings() {
