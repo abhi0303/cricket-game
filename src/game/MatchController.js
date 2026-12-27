@@ -962,6 +962,8 @@ export class MatchController {
     const r = this.engine.state.result;
     const userWon = r.winner && this.engine.team(r.winner).isUser;
     if (userWon) { this.app.sound.cheer(1); this.app.stadium.cheer(1); }
+    // Career stats for both sides, added once the match is complete (and only once).
+    if (this.app.recordResult?.(this.engine)) toast('Career stats updated for both teams · Manage Players → Career stats', 3600);
     this.app.clearSavedMatch();
     this.app.stadium.updateScoreboard({ title: r.type === 'tie' ? 'MATCH TIED' : `${this.engine.team(r.winner).short} WIN`, subtitle: r.text });
     renderOverlay(this.overlay, resultHTML(this.engine), (act) => {

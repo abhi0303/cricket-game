@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   validatePlayingXI, validateSquad, autoSelectXI, generateSquad, canFormValidXI,
-  defaultBattingOrder, generateCpuTeam, reconcileBattingOrder,
+  defaultBattingOrder, generateCpuTeam, reconcileBattingOrder, MAX_SQUAD,
 } from '../src/game/TeamManager.js';
-import { normalizePlayer, slotCategory } from '../src/game/PlayerAttributes.js';
+import { normalizePlayer, slotCategory, canBowl } from '../src/game/PlayerAttributes.js';
 import { RNG } from '../src/utils/Random.js';
 
 let n = 0;
@@ -14,7 +14,7 @@ const mk = (role, battingStyle, bowlingType = null, extra = {}) => normalizePlay
   fielding: 60, catching: 60, ...extra,
 });
 
-/** A squad of 15 whose first 11 entries form a legal XI. */
+/** A squad of 15 whose first 11 entries form a sensible XI. */
 function makeSquad() {
   n = 0;
   const s = {
@@ -35,100 +35,74 @@ function makeSquad() {
 const swap = (xi, outId, inId) => xi.map(id => (id === outId ? inId : id));
 const codes = r => r.errors.map(e => e.code);
 
-test('a correct XI passes every rule', () => {
+test('a correct XI passes', () => {
   const { squad, xi } = makeSquad();
   const r = validatePlayingXI(squad, xi);
   assert.equal(r.ok, true, JSON.stringify(r.errors));
-  assert.equal(r.counts.attackers, 3);
-  assert.equal(r.counts.defensive, 2);
-  assert.equal(r.counts.allrounders, 1);
-  assert.equal(r.counts.battingSlots, 6);
-  assert.equal(r.counts.spinners, 2);
-  assert.equal(r.counts.pace, 3);
-  assert.equal(r.counts.bowlers, 5);
   assert.equal(r.counts.total, 11);
+  assert.equal(r.counts.keepers, 1);
+  assert.equal(r.counts.bowlers, 6);       // five bowlers and the all-rounder
+  assert.equal(r.counts.spinners, 2);
   assert.ok(r.lines.every(l => l.ok));
 });
 
-test('4 attackers (one replacing a defensive batsman) fails', () => {
+test('there are no quotas for batters, bowlers or all-rounders', () => {
   const { s, squad, xi } = makeSquad();
-  const r = validatePlayingXI(squad, swap(xi, s.def1.id, s.att3.id));
-  assert.equal(r.ok, false);
-  assert.ok(codes(r).includes('attackers'));
-  assert.ok(codes(r).includes('defensive'));
-  assert.match(r.errors.find(e => e.code === 'attackers').message, /Too many Attackers \(4\/3\)/);
+  // 4 attackers, no all-rounder, two spinners swapped for a pacer and an all-rounder: all fine.
+  for (const pick of [
+    swap(xi, s.def1.id, s.att3.id),
+    swap(xi, s.ar.id, s.att3.id),
+    swap(xi, s.m1.id, s.ar2.id),
+    swap(swap(xi, s.ls.id, s.f3.id), s.os.id, s.ar2.id),
+  ]) {
+    const r = validatePlayingXI(squad, pick);
+    assert.equal(r.ok, true, JSON.stringify(r.errors));
+  }
 });
 
-test('missing an all-rounder fails even with 11 players', () => {
+test('an XI with few bowlers is allowed, with a warning', () => {
   const { s, squad, xi } = makeSquad();
-  const r = validatePlayingXI(squad, swap(xi, s.ar.id, s.att3.id));
-  assert.equal(r.ok, false);
-  assert.ok(codes(r).includes('allrounders'));
+  const bats = [mk('batsman', 'attacker'), mk('batsman', 'defensive'), mk('batsman', 'attacker')];
+  squad.push(...bats);
+  const pick = xi.filter(id => ![s.f1.id, s.f2.id, s.m1.id].includes(id)).concat(bats.map(b => b.id));
+  const r = validatePlayingXI(squad, pick);
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
+  assert.equal(r.counts.bowlers, 3);
+  assert.ok(r.warnings.some(w => /part-time/.test(w)));
 });
 
-test('an all-rounder without a bowling type is not an all-rounder', () => {
+test('a player set up wrongly still fails (an all-rounder without a bowling type)', () => {
   const { s, squad, xi } = makeSquad();
   s.ar.bowlingType = null;
   assert.equal(slotCategory(s.ar), 'invalid');
   const r = validatePlayingXI(squad, xi);
   assert.equal(r.ok, false);
   assert.ok(codes(r).includes('player'));
-  assert.ok(codes(r).includes('allrounders'));
 });
 
-test('an all-rounder is not counted as a full-time bowler', () => {
-  const { s, squad, xi } = makeSquad();
-  // Replace a pace bowler with the second all-rounder: 2 ARs, only 4 full-time bowlers.
-  const r = validatePlayingXI(squad, swap(xi, s.m1.id, s.ar2.id));
-  assert.equal(r.ok, false);
-  assert.equal(r.counts.bowlers, 4);
-  assert.ok(codes(r).includes('pace'));
-  assert.ok(codes(r).includes('bowlers'));
-  assert.ok(codes(r).includes('battingSlots'));
+test('a batter can bowl part-time; a keeper cannot', () => {
+  const bat = mk('batsman', 'attacker', 'off-spin');
+  assert.equal(bat.bowlingType, 'off-spin');
+  assert.equal(canBowl(bat), true);
+  assert.equal(mk('batsman', 'defensive').bowlingType, null);
+  const wk = mk('wicketkeeper', 'attacker', 'medium');
+  assert.equal(wk.bowlingType, null);
+  assert.equal(canBowl(wk), false);
 });
 
-test('a spinner cannot fill a fast/medium slot', () => {
-  const { s, squad, xi } = makeSquad();
-  const extraSpinner = mk('bowler', 'tailender', 'off-spin');
-  squad[squad.length - 1] = extraSpinner; // swap bench pacer for a spinner, keep 15
-  const r = validatePlayingXI(squad, swap(xi, s.m1.id, extraSpinner.id));
-  assert.equal(r.ok, false);
-  assert.equal(r.counts.spinners, 3);
-  assert.equal(r.counts.pace, 2);
-  assert.ok(codes(r).includes('pace'));
-  assert.match(r.errors.find(e => e.code === 'pace').message, /Spinners and all-rounders can't fill a pace slot/);
-});
-
-test('a fast bowler cannot fill a spin slot', () => {
-  const { s, squad, xi } = makeSquad();
-  const r = validatePlayingXI(squad, swap(xi, s.ls.id, s.f3.id));
-  assert.equal(r.ok, false);
-  assert.equal(r.counts.spinners, 1);
-  assert.equal(r.counts.pace, 4);
-  assert.ok(codes(r).includes('spinners'));
-});
-
-test('a keeper-only player cannot be the wicketkeeper', () => {
+test('a keeper-only player can keep wicket', () => {
   const { s, squad, xi } = makeSquad();
   const r = validatePlayingXI(squad, swap(xi, s.wk.id, s.wk2.id));
-  assert.equal(r.ok, false);
-  assert.ok(codes(r).includes('keeperOnly'));
-  assert.ok(codes(r).includes('attackers'));
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
 });
 
-test('a wicketkeeper is not automatically a specialist batsman', () => {
-  const { s } = makeSquad();
-  assert.equal(slotCategory(s.wk), 'attacker');
-  assert.equal(slotCategory(s.wk2), 'keeperOnly');
-});
-
-test('two wicketkeepers are rejected', () => {
+test('two wicketkeepers may play', () => {
   const { s, squad, xi } = makeSquad();
   const wkDef = mk('wicketkeeper', 'defensive');
   squad[squad.length - 3] = wkDef; // replace the keeper-only bench player
   const r = validatePlayingXI(squad, swap(xi, s.def2.id, wkDef.id));
-  assert.equal(r.ok, false);
-  assert.ok(codes(r).includes('keeper'));
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
+  assert.equal(r.counts.keepers, 2);
 });
 
 test('no wicketkeeper is rejected', () => {
@@ -159,11 +133,18 @@ test('unknown player ids are rejected', () => {
   assert.ok(codes(r).includes('unknown'));
 });
 
-test('squad must have exactly 15 players', () => {
+test('a squad has 11 to 20 players', () => {
   const { squad, xi } = makeSquad();
-  assert.ok(codes(validatePlayingXI(squad.slice(0, 14), xi)).includes('squad'));
-  assert.ok(codes(validateSquad(squad.slice(0, 14))).includes('size'));
-  assert.ok(codes(validateSquad([...squad, mk('batsman', 'attacker')])).includes('size'));
+  assert.equal(validatePlayingXI(squad.slice(0, 14), xi.filter(id => squad.slice(0, 14).some(p => p.id === id))).ok, true);
+  assert.equal(validateSquad(squad.slice(0, 11)).ok, true, JSON.stringify(validateSquad(squad.slice(0, 11)).errors));
+  assert.ok(codes(validateSquad(squad.slice(0, 10))).includes('size'));
+  const big = [...squad];
+  while (big.length < MAX_SQUAD) big.push(mk('batsman', 'attacker'));
+  assert.equal(validateSquad(big).ok, true, JSON.stringify(validateSquad(big).errors));
+  assert.equal(validatePlayingXI(big, xi).ok, true);
+  big.push(mk('batsman', 'attacker'));
+  assert.ok(codes(validateSquad(big)).includes('size'));
+  assert.ok(codes(validatePlayingXI(big, xi)).includes('squad'));
   assert.equal(validateSquad(squad).ok, true, JSON.stringify(validateSquad(squad).errors));
 });
 
@@ -176,13 +157,25 @@ test('squad validation catches duplicate jersey numbers and empty names', () => 
   assert.ok(r.errors.some(e => /name is empty/.test(e.message)));
 });
 
-test('squad without two spinners cannot form an XI', () => {
+test('a squad needs 11 fit players and a wicketkeeper to field an XI', () => {
   const { s, squad } = makeSquad();
-  s.ls.bowlingType = 'fast';
-  s.ar2.role = 'batsman'; s.ar2.battingStyle = 'attacker'; s.ar2.bowlingType = null;
-  const f = canFormValidXI(squad);
+  assert.equal(canFormValidXI(squad).ok, true);
+  const noKeeper = squad.filter(p => p.role !== 'wicketkeeper');
+  const f = canFormValidXI(noKeeper);
   assert.equal(f.ok, false);
-  assert.ok(f.missing.some(m => /spinners/.test(m)));
+  assert.ok(f.missing.some(m => /wicketkeeper/.test(m)));
+  assert.equal(autoSelectXI(noKeeper), null);
+  assert.equal(canFormValidXI(squad.slice(0, 10)).ok, false);
+  void s;
+});
+
+test('autoSelectXI picks a balanced side: a keeper, five or more bowlers, the best batters', () => {
+  const { squad } = makeSquad();
+  const xi = autoSelectXI(squad);
+  const r = validatePlayingXI(squad, xi);
+  assert.equal(r.ok, true);
+  assert.ok(r.counts.bowlers >= 5);
+  assert.ok(r.counts.spinners >= 1);
 });
 
 test('autoSelectXI picks a legal XI from generated squads', () => {

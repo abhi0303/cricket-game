@@ -4,9 +4,9 @@ import { esc, toast, moveFocus, adjustFocused, glyph } from '../ui/UI.js';
 import { MatchController } from './MatchController.js';
 import { NetsController } from './NetsController.js';
 import { MatchEngine } from './MatchEngine.js';
-import { createDefaultUserTeam, generateCpuTeam, validatePlayingXI, autoSelectXI, reconcileBattingOrder } from './TeamManager.js';
-import { normalizePlayer } from './PlayerAttributes.js';
-import { CPU_TEAMS } from './NameGenerator.js';
+import { validatePlayingXI, autoSelectXI, reconcileBattingOrder } from './TeamManager.js';
+import { loadTeams, pickOpponent } from './League.js';
+import { applyMatch, emptyCareers } from './CareerStats.js';
 import { Storage, DEFAULT_SETTINGS } from '../utils/Storage.js';
 import { RNG } from '../utils/Random.js';
 import { DemoController } from './DemoController.js';
@@ -16,7 +16,9 @@ export class GameManager {
   constructor(deps) {
     Object.assign(this, deps); // renderer, stadium, cameras, view, input, keyboard, gamepad, sound, uiRoot, hudRoot, overlayRoot
     this.settings = { ...DEFAULT_SETTINGS, ...(Storage.get('settings') || {}) };
-    this.team = this.loadTeam();
+    this.teams = this.loadTeams();
+    this.careers = { ...emptyCareers(), ...(Storage.get('careers') || {}) };
+    this.settleSavedMatch();
     this.input.setBindings(Storage.get('bindings'));
     this.screen = 'main';
     this.match = null;
@@ -36,21 +38,42 @@ export class GameManager {
   }
 
   // ------------------------------------------------------------------ persistence
-  loadTeam() {
-    const saved = Storage.get('team');
-    if (saved && Array.isArray(saved.players) && saved.players.length) {
-      saved.players = saved.players.map(normalizePlayer);
-      saved.xi = (saved.xi || []).filter(id => saved.players.some(p => p.id === id));
-      saved.strategy = { fieldApproach: 'auto', ...(saved.strategy || {}) };
-      saved.emblem = saved.emblem || { shape: 'shield', icon: 'bat' };
-      saved.isUser = true;
-      return saved;
-    }
-    const t = createDefaultUserTeam(new RNG());
-    Storage.set('team', t);
-    return t;
+  /** Every team: your club (from the old single-team save on first run) and the national sides. */
+  loadTeams() {
+    const teams = loadTeams(Storage.get('teams'), Storage.get('team'), new RNG());
+    Storage.set('teams', teams);
+    return teams;
   }
-  saveTeam() { Storage.set('team', this.team); }
+  /** The team you play as (chosen in Match Settings). */
+  get team() { return this.teams.find(t => t.id === this.settings.myTeam) || this.teams[0]; }
+  /** Your own club: the team Create My Team edits. */
+  get customTeam() { return this.teams.find(t => !t.national) || this.teams[0]; }
+  teamById(id) { return this.teams.find(t => t.id === id) || null; }
+  setMyTeam(id) {
+    if (!this.teamById(id)) return;
+    this.settings.myTeam = id;
+    if (this.settings.opponent === id) this.settings.opponent = 'random';
+    this.opponent = null;
+    this.saveSettings();
+  }
+  saveTeam() { Storage.set('teams', this.teams); }
+  saveTeams() { this.saveTeam(); }
+
+  /** Career stats: a finished match counts once, for both sides. Returns true if it was added now. */
+  recordResult(engine) {
+    const known = new Set(this.teams.flatMap(t => t.players.map(p => p.id)));
+    const added = applyMatch(this.careers, engine.state, { known });
+    if (added) Storage.set('careers', this.careers);
+    return added;
+  }
+  /** A match that finished while the result screen never showed (tab closed during the last replay). */
+  settleSavedMatch() {
+    const m = Storage.get('match');
+    if (m?.engine?.phase !== 'complete') return;
+    const known = new Set(this.teams.flatMap(t => t.players.map(p => p.id)));
+    if (applyMatch(this.careers, m.engine, { known })) Storage.set('careers', this.careers);
+    Storage.remove('match');
+  }
   saveSettings() {
     Storage.set('settings', this.settings);
     this.sound.setEnabled(this.settings.sound);
@@ -115,18 +138,11 @@ export class GameManager {
     this.go('setup');
   }
 
+  /** The opponent for the coming match: the team picked in Match Settings, or a random one (in a kit that doesn't clash). */
   pendingOpponent() {
     if (this.opponent) return this.opponent;
-    const rng = new RNG();
-    const tmpl = this.settings.opponent !== 'random' ? CPU_TEAMS.find(t => t.name === this.settings.opponent) : null;
-    // Avoid kits that look alike on the field.
-    const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
-    const close = (a, b) => { const x = hex(a), y = hex(b); return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) < 110; };
-    const usable = CPU_TEAMS.filter(t => !close(t.primary, this.team.primary));
-    const pick = tmpl && !close(tmpl.primary, this.team.primary) ? tmpl : tmpl ? { ...tmpl, primary: (usable[0] || CPU_TEAMS[0]).primary, secondary: (usable[0] || CPU_TEAMS[0]).secondary } : rng.pick(usable.length ? usable : CPU_TEAMS);
-    const opp = generateCpuTeam(rng, { difficulty: this.settings.difficulty, template: pick });
-    this.opponent = opp;
-    return opp;
+    this.opponent = pickOpponent(this.teams, this.team, this.settings.opponent, new RNG());
+    return this.opponent;
   }
 
   // ------------------------------------------------------------------ match lifecycle
@@ -137,7 +153,7 @@ export class GameManager {
     try {
       engine = new MatchEngine({
         teams: [{ ...this.team, isUser: true }, { ...opp, isUser: false }],
-        config: { format: this.settings.format === 'test' ? 'test' : 'limited', overs: this.settings.overs, freeHit: this.settings.freeHit !== false, difficulty: this.settings.difficulty, stadium: this.settings.stadium, timeOfDay: this.settings.timeOfDay },
+        config: { format: this.settings.format === 'test' ? 'test' : 'limited', overs: Number(this.settings.overs) || 5, freeHit: this.settings.freeHit !== false, difficulty: this.settings.difficulty, stadium: this.settings.stadium, timeOfDay: this.settings.timeOfDay },
         toss,
       });
     } catch (err) {

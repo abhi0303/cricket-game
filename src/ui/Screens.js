@@ -3,12 +3,14 @@ import { esc, toast, $, $$, glyph } from './UI.js';
 import { emblemDataURL, EMBLEM_SHAPES, EMBLEM_ICONS } from './Emblem.js';
 import {
   ROLE_LABELS, ROLE_SHORT, BAT_STYLES_FOR_ROLE, BAT_STYLE_LABELS, TECHNIQUES, AR_TYPES, BOWLING_TYPES,
-  RATING_KEYS, RATING_LABELS, BOWLING_RATING_KEYS, normalizePlayer, playerTagline, slotCategory, SLOT_LABELS, bowlerKph,
+  RATING_KEYS, RATING_LABELS, BOWLING_RATING_KEYS, normalizePlayer, playerTagline, bowlerKph,
 } from '../game/PlayerAttributes.js';
 import {
-  validatePlayingXI, validateSquad, autoSelectXI, reconcileBattingOrder, defaultBattingOrder, generateSquad, newBlankPlayer, SQUAD_SIZE,
+  validatePlayingXI, validateSquad, autoSelectXI, reconcileBattingOrder, defaultBattingOrder, generateSquad, newBlankPlayer, MAX_SQUAD, MIN_SQUAD,
 } from '../game/TeamManager.js';
-import { CPU_TEAMS } from '../game/NameGenerator.js';
+import {
+  FORMATS, formatOf, careerLine, batAverage, strikeRate, highScore, bowlAverage, economy, bestBowling, oversBowled,
+} from '../game/CareerStats.js';
 import { STADIUMS, TIMES } from '../scene/StadiumScene.js';
 import { DIFFICULTY } from '../game/Difficulty.js';
 import { DEFAULT_BINDINGS, ACTION_LABELS, PROFILE_LABELS, PAD_LABELS, keyLabel, cloneBindings } from '../controls/Bindings.js';
@@ -27,9 +29,11 @@ function ovr(p) { return `<span class="ovr">${p.overall}</span>`; }
 function teamCard(team) {
   const v = validatePlayingXI(team.players, team.xi);
   return `<div class="team-card" style="--c1:${team.primary};--c2:${team.secondary}">
+    <button class="tc-arrow" data-go="teamPrev" aria-label="Previous team">‹</button>
     <img src="${emblemDataURL(team, 96)}" alt="" width="64" height="64">
-    <div><div class="tc-name">${esc(team.name)}</div>
-    <div class="tc-sub">${team.players.length} players · XI ${v.ok ? '<b class="ok">ready</b>' : '<b class="bad">needs attention</b>'}</div></div></div>`;
+    <div class="tc-info"><div class="tc-label">Playing as</div><div class="tc-name">${esc(team.name)}</div>
+    <div class="tc-sub">${team.players.length} players · XI ${v.ok ? '<b class="ok">ready</b>' : '<b class="bad">needs attention</b>'}</div></div>
+    <button class="tc-arrow" data-go="teamNext" aria-label="Next team">›</button></div>`;
 }
 
 // ---------------------------------------------------------------- main menu
@@ -59,6 +63,14 @@ export const MainMenu = {
       const b = e.target.closest('[data-go]');
       if (!b) return;
       const go = b.dataset.go;
+      if (go === 'teamPrev' || go === 'teamNext') {
+        const n = app.teams.length, i = app.teams.indexOf(app.team);
+        app.setMyTeam(app.teams[(i + (go === 'teamNext' ? 1 : -1) + n) % n].id);
+        app.render();
+        $(`[data-go="${go}"]`, app.uiRoot)?.focus();
+        return;
+      }
+      if (go === 'players') { ManagePlayers.state.teamId = app.team.id; ManagePlayers.state.sel = null; }
       if (go === 'resume') app.resumeMatch();
       else if (go === 'play') app.playMatch();
       else app.go(go);
@@ -71,10 +83,10 @@ export const CreateTeam = {
   title: 'Create My Team',
   back: 'main',
   html(app) {
-    const t = app.team;
+    const t = app.customTeam;
     const swatches = (name, cur) => COLOR_SWATCHES.map(c => `<button class="swatch ${c === cur ? 'sel' : ''}" data-swatch="${name}" data-color="${c}" style="background:${c}" aria-label="${c}"></button>`).join('');
     return `<div class="panel wide">
-      <h1>Create My Team</h1>
+      <h1>Create My Team <small>Your own club, alongside the national sides</small></h1>
       <div class="grid2">
         <div class="form">
           <label>Team name <input id="tname" maxlength="24" value="${esc(t.name)}"></label>
@@ -98,7 +110,7 @@ export const CreateTeam = {
     </div>`;
   },
   bind(root, app) {
-    const t = app.team;
+    const t = app.customTeam;
     const refresh = () => {
       t.name = $('#tname', root).value.trim() || 'My Team';
       t.short = ($('#tshort', root).value.trim() || t.name.slice(0, 3)).toUpperCase().slice(0, 4);
@@ -117,12 +129,12 @@ export const CreateTeam = {
       if (sw) { $(sw.dataset.swatch === 'primary' ? '#c1' : '#c2', root).value = sw.dataset.color; refresh(); return; }
       const a = e.target.closest('[data-act]')?.dataset.act;
       if (a === 'regen') {
-        if (!confirm('Replace all 15 players with a new random squad?')) return;
+        if (!confirm(`Replace all ${t.players.length} players with a new random squad of 15? Career stats start again from zero.`)) return;
         t.players = generateSquad(new RNG(), { strength: 0.6 });
         t.xi = autoSelectXI(t.players) || [];
         t.battingOrder = defaultBattingOrder(t.players, t.xi);
         app.saveTeam(); toast('New squad generated');
-      } else if (a === 'save') { refresh(); app.saveTeam(); app.go('players'); }
+      } else if (a === 'save') { refresh(); app.saveTeam(); ManagePlayers.state.teamId = t.id; ManagePlayers.state.sel = null; app.go('players'); }
       else if (a === 'back') { refresh(); app.saveTeam(); app.go('main'); }
     });
   },
@@ -131,87 +143,174 @@ export const CreateTeam = {
 // ---------------------------------------------------------------- manage players
 const FILTERS = { all: 'All', batsman: 'Batsmen', wicketkeeper: 'Keepers', allrounder: 'All-rounders', bowler: 'Bowlers', spin: 'Spin', pace: 'Pace', xi: 'In XI' };
 
-function playerCard(p, team, sel) {
+function teamTabsHTML(app, selId) {
+  return `<div class="team-tabs">${app.teams.map(x => `<button class="chip team-chip ${x.id === selId ? 'sel' : ''}" data-team="${x.id}" style="--c1:${x.primary};--c2:${x.secondary}"><i class="tswatch"></i>${esc(x.name)}${x.id === app.team.id ? ' <small>(you)</small>' : ''}</button>`).join('')}</div>`;
+}
+
+function playerCard(p, team, sel, career) {
   const inXI = team.xi.includes(p.id);
   return `<button class="pcard ${sel ? 'sel' : ''} ${inXI ? 'in-xi' : ''}" data-pid="${p.id}" style="--c1:${team.primary}">
     <span class="pc-num">${p.number}</span>${badge(p)}${ovr(p)}
-    <span class="pc-name">${esc(p.name)}</span>
+    <span class="pc-name">${esc(p.name)}${team.captain === p.id ? ' <small class="pc-c">(c)</small>' : ''}</span>
     <span class="pc-tag">${esc(playerTagline(p))}</span>
+    ${career.m ? `<span class="pc-car">${career.m} M · ${career.runs} runs · ${career.wkts} wkts</span>` : ''}
     ${inXI ? '<span class="pc-xi">XI</span>' : ''}
   </button>`;
 }
 
-function editorHTML(p) {
-  if (!p) return '<p class="muted">Select a player card to edit name, role, style and ratings.</p>';
+/** A player's career in every format, compact enough for the editor panel. */
+function careerMiniHTML(app, p) {
+  const rows = [...FORMATS.map(f => [f.label, careerLine(app.careers, p.id, f.id)]), ['All', careerLine(app.careers, p.id, 'all')]];
+  return `<div class="career-mini">
+    <table class="cm-tab"><thead><tr><th class="l">Career</th><th>M</th><th>Runs</th><th>HS</th><th>Avg</th><th>SR</th><th>Wkts</th><th>Econ</th><th>BB</th><th>Ct</th></tr></thead>
+    <tbody>${rows.map(([label, l]) => `<tr class="${l.m ? '' : 'zero'} ${label === 'All' ? 'all' : ''}"><td class="l">${label}</td><td>${l.m}</td><td>${l.runs}</td><td>${highScore(l)}</td><td>${batAverage(l)}</td><td>${strikeRate(l)}</td><td>${l.wkts}</td><td>${economy(l)}</td><td>${bestBowling(l)}</td><td>${l.ct + l.st}</td></tr>`).join('')}</tbody></table>
+    ${careerLine(app.careers, p.id, 'all').m ? '' : '<p class="muted cm-note">Starts at zero. Every completed match adds to it (T20, ODI, Test, or Others for 2, 5 and 10 overs).</p>'}
+  </div>`;
+}
+
+function editorHTML(app, p) {
+  if (!p) return '<p class="muted">Select a player card to see their career and edit name, role, style and ratings.</p>';
   const opt = (list, cur, labels) => list.map(v => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(labels ? labels[v] : v)}</option>`).join('');
   const bowls = p.role === 'bowler' || p.role === 'allrounder';
+  const partTime = p.role === 'batsman';
+  const typeLabels = Object.fromEntries(Object.entries(BOWLING_TYPES).map(([k, v]) => [k, v.label]));
   const styleLabels = { ...BAT_STYLE_LABELS, tailender: p.role === 'wicketkeeper' ? 'Keeper only (not a top-6 batter)' : 'Tail-ender' };
-  const sliders = RATING_KEYS.filter(k => bowls || !BOWLING_RATING_KEYS.includes(k)).map(k => `
+  const sliders = RATING_KEYS.filter(k => bowls || (partTime && p.bowlingType) || !BOWLING_RATING_KEYS.includes(k)).map(k => `
     <label class="slider"><span>${RATING_LABELS[k]}</span><input type="range" min="1" max="99" data-rate="${k}" value="${p[k]}"><b>${p[k]}</b></label>`).join('');
   return `<div class="editor" data-pid="${p.id}">
     <div class="ed-head"><h2>${esc(p.name)}</h2>${badge(p)}<span class="ovr big">${p.overall}</span></div>
+    ${careerMiniHTML(app, p)}
     <div class="grid2 tight">
       <label>Name <input data-f="name" maxlength="24" value="${esc(p.name)}"></label>
-      <label>Jersey number <input data-f="number" type="number" min="1" max="99" value="${p.number}"></label>
+      <label>Shirt number <input data-f="number" type="number" min="1" max="99" value="${p.number}"></label>
       <label>Primary role <select data-f="role">${opt(Object.keys(ROLE_LABELS), p.role, ROLE_LABELS)}</select></label>
       <label>Batting style <select data-f="battingStyle">${opt(BAT_STYLES_FOR_ROLE[p.role], p.battingStyle, styleLabels)}</select></label>
       ${p.role !== 'bowler' ? `<label>Batting technique <select data-f="technique">${opt(Object.keys(TECHNIQUES), p.technique, Object.fromEntries(Object.entries(TECHNIQUES).map(([k, v]) => [k, v.label])))}</select></label>` : ''}
       ${p.role === 'allrounder' ? `<label>All-rounder type <select data-f="arType">${opt(Object.keys(AR_TYPES), p.arType, AR_TYPES)}</select></label>` : ''}
-      ${bowls ? `<label>Bowling type <select data-f="bowlingType"><option value="">— choose —</option>${opt(Object.keys(BOWLING_TYPES), p.bowlingType, Object.fromEntries(Object.entries(BOWLING_TYPES).map(([k, v]) => [k, v.label])))}</select></label>` : ''}
+      ${bowls ? `<label>Bowling type <select data-f="bowlingType"><option value="">— choose —</option>${opt(Object.keys(BOWLING_TYPES), p.bowlingType, typeLabels)}</select></label>` : ''}
+      ${partTime ? `<label>Part-time bowling <select data-f="bowlingType"><option value="">None</option>${opt(Object.keys(BOWLING_TYPES), p.bowlingType, typeLabels)}</select></label>` : ''}
     </div>
-    <div class="ed-slot">XI slot: <b>${SLOT_LABELS[slotCategory(p)]}</b>${bowls && p.bowlingType ? ` · stock ball ≈ ${Math.round(bowlerKph(p))} km/h` : ''}</div>
+    <div class="ed-slot">${esc(playerTagline(p))}${p.bowlingType ? ` · stock ball ≈ ${Math.round(bowlerKph(p))} km/h` : ''}</div>
     <div class="sliders">${sliders}</div>
     <div class="actions"><button class="btn danger" data-act="remove">Release player</button></div>
   </div>`;
 }
 
+// Career table columns: [key, label, cell(line), sort value(line)]. Sorting is high to low (economy low to high).
+const num = v => (v === '-' ? -1 : Number(v));
+const CAREER_COLS = {
+  bat: [
+    ['m', 'M', l => l.m, l => l.m], ['inn', 'Inn', l => l.inn, l => l.inn], ['no', 'NO', l => l.no, l => l.no],
+    ['runs', 'Runs', l => l.runs, l => l.runs], ['hs', 'HS', highScore, l => l.hs + (l.hsNo ? 0.5 : 0)],
+    ['avg', 'Avg', batAverage, l => num(batAverage(l))], ['sr', 'SR', strikeRate, l => num(strikeRate(l))],
+    ['f100', '100s', l => l.f100, l => l.f100], ['f50', '50s', l => l.f50, l => l.f50],
+    ['fours', '4s', l => l.fours, l => l.fours], ['sixes', '6s', l => l.sixes, l => l.sixes],
+  ],
+  bowl: [
+    ['ov', 'Overs', oversBowled, l => l.bBalls], ['wkts', 'Wkts', l => l.wkts, l => l.wkts], ['bruns', 'Runs', l => (l.bBalls ? l.bRuns : '-'), l => l.bRuns],
+    ['bavg', 'Avg', bowlAverage, l => -num(bowlAverage(l)) || -1e9], ['econ', 'Econ', economy, l => (l.bBalls ? -l.bRuns / l.bBalls : -1e9)],
+    ['bb', 'Best', bestBowling, l => l.bbW * 1000 - l.bbR], ['w5', '5w', l => l.w5, l => l.w5],
+  ],
+  field: [['ct', 'Ct', l => l.ct, l => l.ct], ['st', 'St', l => l.st, l => l.st]],
+};
+
+function careerTableHTML(app, t, s) {
+  const cols = [...CAREER_COLS.bat, ...CAREER_COLS.bowl, ...CAREER_COLS.field];
+  const sortCol = cols.find(c => c[0] === s.sort);
+  const rows = t.players.map((p, i) => ({ p, i, l: careerLine(app.careers, p.id, s.format) }));
+  if (sortCol) rows.sort((a, b) => sortCol[3](b.l) - sortCol[3](a.l) || a.i - b.i);
+  const head = c => `<th><button class="cs-sort ${s.sort === c[0] ? 'sel' : ''}" data-sort="${c[0]}">${c[1]}</button></th>`;
+  const fmt = s.format === 'all' ? 'All formats' : FORMATS.find(f => f.id === s.format)?.label;
+  const played = rows.some(r => r.l.m);
+  return `<div class="cs-wrap"><table class="career-table">
+    <thead><tr class="grp"><th colspan="2" class="l">${esc(fmt)}</th><th colspan="${CAREER_COLS.bat.length}">Batting</th><th colspan="${CAREER_COLS.bowl.length}">Bowling</th><th colspan="2">Fielding</th></tr>
+    <tr><th><button class="cs-sort ${!sortCol ? 'sel' : ''}" data-sort="order">#</button></th><th class="l">Player</th>${cols.map(head).join('')}</tr></thead>
+    <tbody>${rows.map(({ p, l }) => `<tr class="${l.m ? '' : 'zero'} ${t.xi.includes(p.id) ? 'in-xi' : ''}">
+      <td>${p.number}</td><td class="l"><button class="cs-name" data-open="${p.id}">${esc(p.name)}</button>${t.captain === p.id ? ' <small class="pc-c">(c)</small>' : ''}</td>
+      ${cols.map(c => `<td class="${c[0] === s.sort ? 'sorted' : ''}">${c[2](l)}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table></div>
+  <p class="muted cs-note">${played ? 'Click a column to sort, or a name to open the player.' : 'Nobody has played yet: every player starts at zero.'} Stats are added for both teams when a match is complete, in its format: T20 (20 overs), ODI (50), Test, or Others (2, 5 and 10 overs).</p>`;
+}
+
 export const ManagePlayers = {
   title: 'Manage Players',
   back: 'main',
-  state: { filter: 'all', sel: null },
+  state: { teamId: null, filter: 'all', sel: null, view: 'players', format: 'all', sort: 'order' },
+  team(app) { return app.teamById(this.state.teamId) || app.team; },
   html(app) {
-    const t = app.team, s = this.state;
+    const s = this.state;
+    const t = this.team(app);
+    s.teamId = t.id;
+    const mine = t.id === app.team.id;
     const list = t.players.filter(p => s.filter === 'all' || p.role === s.filter
       || (s.filter === 'spin' && BOWLING_TYPES[p.bowlingType]?.kind === 'spin')
       || (s.filter === 'pace' && BOWLING_TYPES[p.bowlingType]?.kind === 'pace')
       || (s.filter === 'xi' && t.xi.includes(p.id)));
     const v = validateSquad(t.players);
     const sel = t.players.find(p => p.id === s.sel) || null;
+    const full = t.players.length >= MAX_SQUAD;
+    const chips = s.view === 'stats'
+      ? [['all', 'All formats'], ...FORMATS.map(f => [f.id, f.label])].map(([k, l]) => `<button class="chip ${s.format === k ? 'sel' : ''}" data-fmt="${k}">${l}</button>`).join('')
+      : Object.entries(FILTERS).map(([k, l]) => `<button class="chip ${s.filter === k ? 'sel' : ''}" data-filter="${k}">${l}</button>`).join('');
     return `<div class="panel wide players">
-      <h1>Manage Players <small>${esc(t.name)} · ${t.players.length}/${SQUAD_SIZE}</small></h1>
-      <div class="filters">${Object.entries(FILTERS).map(([k, l]) => `<button class="chip ${s.filter === k ? 'sel' : ''}" data-filter="${k}">${l}</button>`).join('')}
-        <span class="spacer"></span><button class="btn small" data-act="add">+ Add player</button></div>
-      <div class="split">
-        <div class="cards">${list.map(p => playerCard(p, t, p.id === s.sel)).join('') || '<p class="muted">No players match this filter.</p>'}</div>
-        <div class="side">${editorHTML(sel)}
+      <h1>Manage Players <small>${esc(t.name)} · ${t.players.length}/${MAX_SQUAD} players${t.source ? ` · ${esc(t.source)}` : ''}</small></h1>
+      ${teamTabsHTML(app, t.id)}
+      <div class="filters">
+        <span class="view-tabs">${[['players', 'Players'], ['stats', 'Career stats']].map(([k, l]) => `<button class="chip view ${s.view === k ? 'sel' : ''}" data-view="${k}">${l}</button>`).join('')}</span>
+        ${chips}
+        <span class="spacer"></span><button class="btn small" data-act="add" ${full ? 'disabled' : ''} title="${full ? `A squad holds up to ${MAX_SQUAD} players` : 'New players start with zero career stats'}">+ Add player</button></div>
+      ${s.view === 'stats' ? careerTableHTML(app, t, s) : `<div class="split">
+        <div class="cards">${list.map(p => playerCard(p, t, p.id === s.sel, careerLine(app.careers, p.id))).join('') || '<p class="muted">No players match this filter.</p>'}</div>
+        <div class="side">${editorHTML(app, sel)}
           <div class="validation ${v.ok ? 'ok' : 'bad'}"><h3>${v.ok ? '✔ Squad is valid' : '✖ Squad problems'}</h3>
-          ${v.ok ? '<p>15 players, unique numbers, and a legal XI can be picked.</p>' : `<ul>${v.errors.slice(0, 8).map(e => `<li>${esc(e.message)}</li>`).join('')}</ul>`}</div>
+          ${v.ok ? `<p>${t.players.length} players with unique numbers and a wicketkeeper. ${full ? 'The squad is full.' : `Room for ${MAX_SQUAD - t.players.length} more.`}</p>` : `<ul>${v.errors.slice(0, 8).map(e => `<li>${esc(e.message)}</li>`).join('')}</ul>`}</div>
         </div>
-      </div>
-      <div class="actions"><button class="btn primary" data-go="strategy">Pick playing XI →</button><button class="btn ghost" data-go="main">Back</button></div>
+      </div>`}
+      <div class="actions"><button class="btn primary" data-go="strategy">${mine ? 'Pick playing XI →' : `Play as ${esc(t.name)} · pick XI →`}</button><button class="btn ghost" data-go="main">Back</button></div>
     </div>`;
   },
   bind(root, app) {
     const s = this.state;
-    const rerender = (keepFocus = null) => { app.saveTeam(); app.render(); if (keepFocus) $(keepFocus)?.focus(); };
+    const team = () => this.team(app);
+    const rerender = (keepFocus = null) => { app.saveTeam(); app.render(); if (keepFocus) $(keepFocus, app.uiRoot)?.focus(); };
     root.addEventListener('click', e => {
+      const tm = e.target.closest('[data-team]');
+      if (tm) { s.teamId = tm.dataset.team; s.sel = null; rerender(`[data-team="${s.teamId}"]`); return; }
+      const vw = e.target.closest('[data-view]');
+      if (vw) { s.view = vw.dataset.view; rerender(`[data-view="${s.view}"]`); return; }
+      const fm = e.target.closest('[data-fmt]');
+      if (fm) { s.format = fm.dataset.fmt; rerender(`[data-fmt="${s.format}"]`); return; }
+      const so = e.target.closest('[data-sort]');
+      if (so) { s.sort = so.dataset.sort; rerender(`[data-sort="${s.sort}"]`); return; }
+      const op = e.target.closest('[data-open]');
+      if (op) { s.view = 'players'; s.filter = 'all'; s.sel = op.dataset.open; rerender(`.pcard[data-pid="${s.sel}"]`); return; }
       const f = e.target.closest('[data-filter]');
-      if (f) { s.filter = f.dataset.filter; rerender(); return; }
+      if (f) { s.filter = f.dataset.filter; rerender(`[data-filter="${s.filter}"]`); return; }
       const c = e.target.closest('.pcard');
       if (c) { s.sel = c.dataset.pid; rerender(`.pcard[data-pid="${s.sel}"]`); return; }
       const go = e.target.closest('[data-go]');
-      if (go) { app.go(go.dataset.go); return; }
+      if (go) {
+        if (go.dataset.go === 'strategy' && team().id !== app.team.id) { app.setMyTeam(team().id); toast(`You now play as ${esc(team().name)}`); }
+        app.go(go.dataset.go);
+        return;
+      }
       const a = e.target.closest('[data-act]')?.dataset.act;
+      const t = team();
       if (a === 'add') {
-        const p = newBlankPlayer(app.team.players);
-        app.team.players.push(p); s.sel = p.id;
-        toast(app.team.players.length > SQUAD_SIZE ? `Squad has ${app.team.players.length} players — release one to get back to 15.` : 'Player added');
-        rerender();
+        if (t.players.length >= MAX_SQUAD) { toast(`A squad holds up to ${MAX_SQUAD} players. Release one first.`, 3000, 'bad'); return; }
+        const p = newBlankPlayer(t.players);
+        t.players.push(p); s.sel = p.id; s.view = 'players'; s.filter = 'all';
+        toast(`${esc(p.name)} joins ${esc(t.name)} (${t.players.length}/${MAX_SQUAD}). Rename and set them up; their career starts at zero.`, 3600);
+        rerender('[data-f="name"]');
       } else if (a === 'remove' && s.sel) {
-        const p = app.team.players.find(x => x.id === s.sel);
-        if (!p || !confirm(`Release ${p.name}?`)) return;
-        app.team.players = app.team.players.filter(x => x.id !== s.sel);
-        app.team.xi = app.team.xi.filter(id => id !== s.sel);
+        const p = t.players.find(x => x.id === s.sel);
+        if (!p) return;
+        if (t.players.length <= MIN_SQUAD) { toast(`A squad needs at least ${MIN_SQUAD} players.`, 3000, 'bad'); return; }
+        if (!confirm(`Release ${p.name}?`)) return;
+        t.players = t.players.filter(x => x.id !== s.sel);
+        t.xi = t.xi.filter(id => id !== s.sel);
+        t.battingOrder = (t.battingOrder || []).filter(id => id !== s.sel);
+        if (t.captain === s.sel) t.captain = null;
         s.sel = null;
         rerender();
       }
@@ -219,17 +318,18 @@ export const ManagePlayers = {
     const edit = (e) => {
       const ed = e.target.closest('.editor');
       if (!ed) return;
-      const t = app.team;
+      const t = team();
       const i = t.players.findIndex(p => p.id === ed.dataset.pid);
       if (i < 0) return;
       const p = { ...t.players[i] };
       const field = e.target.dataset.f, rate = e.target.dataset.rate;
       if (rate) { p[rate] = Number(e.target.value); e.target.nextElementSibling.textContent = e.target.value; }
       if (field) p[field] = field === 'number' ? Number(e.target.value) : e.target.value || null;
-      if (field === 'role' && (p.role === 'bowler' || p.role === 'allrounder') && !p.bowlingType) p.bowlingType = p.role === 'bowler' ? 'medium' : 'medium';
+      if (field === 'role' && (p.role === 'bowler' || p.role === 'allrounder') && !p.bowlingType) p.bowlingType = 'medium';
       t.players[i] = normalizePlayer(p);
       if (e.type === 'change' && (field === 'role' || field === 'bowlingType' || field === 'battingStyle' || field === 'name' || field === 'number' || field === 'arType' || field === 'technique')) rerender(`[data-f="${field}"]`);
       else if (rate) { $('.ovr.big', ed).textContent = t.players[i].overall; const card = $(`.pcard[data-pid="${p.id}"] .ovr`, root); if (card) card.textContent = t.players[i].overall; app.saveTeam(); }
+      else if (field === 'name') { $('.ed-head h2', ed).textContent = t.players[i].name; const card = $(`.pcard[data-pid="${p.id}"] .pc-name`, root); if (card) card.firstChild.textContent = t.players[i].name; app.saveTeam(); }
     };
     root.addEventListener('input', edit);
     root.addEventListener('change', edit);
@@ -238,9 +338,11 @@ export const ManagePlayers = {
 
 // ---------------------------------------------------------------- team strategy / playing XI
 function compositionPanel(v) {
+  const value = l => (l.mode === 'info' ? `${l.count}` : l.mode === 'range' ? `${l.count} <small>(${l.target})</small>` : `${l.count}/${l.target}${l.mode === 'min' ? ' <small>min</small>' : ''}`);
   return `<div class="composition">
-    ${v.lines.map(l => `<div class="cline ${l.ok ? 'ok' : 'bad'}"><span>${esc(l.label)}</span><b>${l.count}/${l.target}${l.mode === 'min' ? ' <small>min</small>' : ''}</b></div>`).join('')}
-    ${v.ok ? '<div class="cmsg ok">✔ Playing XI is legal — ready to play.</div>' : `<ul class="cmsg bad">${v.errors.map(e => `<li>${esc(e.message)}</li>`).join('')}</ul>`}
+    ${v.lines.map(l => `<div class="cline ${l.mode === 'info' ? 'info' : l.ok ? 'ok' : 'bad'}"><span>${esc(l.label)}</span><b>${value(l)}</b></div>`).join('')}
+    ${v.ok ? '<div class="cmsg ok">✔ Playing XI is ready. Any 11 can play, as long as one keeps wicket.</div>' : `<ul class="cmsg bad">${v.errors.map(e => `<li>${esc(e.message)}</li>`).join('')}</ul>`}
+    ${v.ok && v.warnings?.length ? `<ul class="cmsg warn">${v.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
   </div>`;
 }
 
@@ -255,15 +357,15 @@ export const TeamStrategy = {
     const order = t.battingOrder.filter(id => t.xi.includes(id)).map(id => byId.get(id)).filter(Boolean);
     const sorted = t.players.slice().sort((a, b) => ['wicketkeeper', 'batsman', 'allrounder', 'bowler'].indexOf(a.role) - ['wicketkeeper', 'batsman', 'allrounder', 'bowler'].indexOf(b.role) || b.overall - a.overall);
     return `<div class="panel wide strategy">
-      <h1>Team Strategy <small>Pick 11 from your 15</small></h1>
+      <h1>Team Strategy <small>${esc(t.name)} · any 11 from ${t.players.length}, one keeps wicket</small></h1>
       <div class="split three">
         <div class="col">
           <h3>Squad <button class="btn small" data-act="auto">Auto-pick best XI</button></h3>
           <div class="xi-list">${sorted.map(p => `<button class="xi-row ${t.xi.includes(p.id) ? 'on' : ''}" data-toggle="${p.id}">
             <span class="tick">${t.xi.includes(p.id) ? '✓' : ''}</span><span class="pc-num">${p.number}</span>${badge(p)}
-            <span class="xi-name">${esc(p.name)}<small>${esc(SLOT_LABELS[slotCategory(p)])}</small></span>${ovr(p)}</button>`).join('')}</div>
+            <span class="xi-name">${esc(p.name)}<small>${esc(playerTagline(p))}</small></span>${ovr(p)}</button>`).join('')}</div>
         </div>
-        <div class="col"><h3>Squad composition</h3>${compositionPanel(v)}</div>
+        <div class="col"><h3>Your XI</h3>${compositionPanel(v)}</div>
         <div class="col">
           <h3>Batting order</h3>
           <ol class="order">${order.map((p, i) => `<li><span class="xi-name">${esc(p.name)} <small>${esc(playerTagline(p))}</small></span>
@@ -298,7 +400,7 @@ export const TeamStrategy = {
       const a = e.target.closest('[data-act]')?.dataset.act;
       if (a === 'auto') {
         const xi = autoSelectXI(t.players);
-        if (!xi) { toast('No legal XI possible with this squad — check Manage Players.', 3500, 'bad'); return; }
+        if (!xi) { toast('No XI possible with this squad: it needs 11 players and a wicketkeeper. Check Manage Players.', 3500, 'bad'); return; }
         t.xi = xi; t.battingOrder = defaultBattingOrder(t.players, xi); re();
       } else if (a === 'play') app.playMatch();
       else if (a === 'back') app.go('main');
@@ -318,10 +420,11 @@ export const MatchSetup = {
     return `<div class="panel wide setup">
       <h1>Match Settings</h1>
       <div class="grid3">
-        <label>Format ${sel('overs', [[5, '5 overs'], [10, '10 overs'], [20, '20 overs (T20)'], ['test', 'Test match (5 days, 90 overs a day)']], s.format === 'test' ? 'test' : s.overs)}</label>
+        <label>Your team ${sel('myTeam', app.teams.map(t => [t.id, t.name]), app.team.id)}</label>
+        <label>Opponent ${sel('opponent', [['random', 'Random team'], ...app.teams.filter(t => t.id !== app.team.id).map(t => [t.id, t.name])], s.opponent)}</label>
+        <label>Format ${sel('overs', [[2, '2 overs'], [5, '5 overs'], [10, '10 overs'], [20, '20 overs (T20)'], [50, '50 overs (ODI)'], ['test', 'Test match (5 days, 90 overs a day)']], s.format === 'test' ? 'test' : s.overs)}<small class="muted">Career stats: ${FORMATS.find(f => f.id === formatOf(s)).label}</small></label>
         <label>Free hit after a no-ball ${sel('freeHit', [['true', 'On'], ['false', 'Off']], String(s.freeHit !== false))}${s.format === 'test' ? '<small class="muted">Not used in Tests</small>' : ''}</label>
         <label>Difficulty ${sel('difficulty', Object.entries(DIFFICULTY).map(([k, d]) => [k, d.label]), s.difficulty)}</label>
-        <label>Opponent ${sel('opponent', [['random', 'Random computer team'], ...CPU_TEAMS.map(t => [t.name, t.name])], s.opponent)}</label>
         <label>Stadium ${sel('stadium', Object.entries(STADIUMS).map(([k, d]) => [k, d.label]), s.stadium)}</label>
         <label>Time of day ${sel('timeOfDay', Object.entries(TIMES).map(([k, d]) => [k, d.label]), s.timeOfDay)}</label>
         <label>Toss ${sel('tossMode', [['coin', 'Coin toss'], ['choose', 'Skip toss — I choose']], s.tossMode)}</label>
@@ -336,7 +439,7 @@ export const MatchSetup = {
         <label>Touch controls ${sel('touch', [['auto', 'Auto (touch screens)'], ['on', 'On'], ['off', 'Off']], s.touch || 'auto')}</label>
         <label class="slider">Volume <input type="range" id="volume" min="0" max="1" step="0.05" value="${s.volume}"></label>
       </div>
-      ${v.ok ? '' : `<div class="validation bad"><h3>Your playing XI isn't legal yet</h3><p>${esc(v.errors[0].message)}</p><button class="btn small" data-go="strategy">Fix in Team Strategy</button></div>`}
+      ${v.ok ? '' : `<div class="validation bad"><h3>${esc(app.team.name)}'s playing XI isn't ready</h3><p>${esc(v.errors[0].message)}</p><button class="btn small" data-go="strategy">Fix in Team Strategy</button></div>`}
       <div class="actions">
         <button class="btn primary" data-act="start" ${v.ok ? '' : 'disabled'}>Start Match →</button>
         <button class="btn" data-act="save">Save settings</button>
@@ -347,14 +450,18 @@ export const MatchSetup = {
   bind(root, app) {
     const s = app.settings;
     const read = () => {
+      const my = $('#myTeam', root).value;
+      if (my !== app.team.id) app.setMyTeam(my);
       for (const k of ['overs', 'difficulty', 'opponent', 'stadium', 'timeOfDay', 'tossMode', 'battingCamera', 'bowlingCamera', 'quality', 'hints', 'touch']) s[k] = $('#' + k, root).value;
       // the format list mixes over counts with the Test option
       if (s.overs === 'test') { s.format = 'test'; s.overs = 20; } else { s.format = 'limited'; s.overs = Number(s.overs); }
+      if (s.opponent === app.team.id) s.opponent = 'random';
       for (const k of ['assistRunning', 'autoReplay', 'aimMarker', 'sound', 'freeHit']) s[k] = $('#' + k, root).value === 'true';
       s.volume = Number($('#volume', root).value);
       app.saveSettings();
     };
-    root.addEventListener('change', e => { read(); if (e.target.id === 'overs') app.render(); });   // the free-hit note follows the format
+    // The free-hit and career notes follow the format; the opponent list and XI check follow your team.
+    root.addEventListener('change', e => { read(); if (e.target.id === 'overs' || e.target.id === 'myTeam') { app.render(); $('#' + e.target.id, app.uiRoot)?.focus(); } });
     root.addEventListener('click', e => {
       const go = e.target.closest('[data-go]');
       if (go) { app.go(go.dataset.go); return; }

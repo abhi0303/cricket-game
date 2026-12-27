@@ -73,7 +73,10 @@ export const RATING_LABELS = {
 };
 export const BOWLING_RATING_KEYS = ['bowlAccuracy', 'bowlSpeed', 'bowlMovement', 'bowlStamina'];
 
-export const canBowl = p => isBowlingType(p.bowlingType) && (p.role === ROLE.BOWLER || p.role === ROLE.ALLROUNDER);
+/** Anyone with a bowling type can bowl: bowlers, all-rounders and batters who bowl part-time. */
+export const canBowl = p => isBowlingType(p.bowlingType);
+/** A batter who bowls now and then (a bowling type, but not a bowler or all-rounder). */
+export const isPartTimer = p => p.role === ROLE.BATSMAN && isBowlingType(p.bowlingType);
 
 /**
  * Which designated XI slot a player fills, decided only by their configured role and style:
@@ -162,8 +165,10 @@ export function normalizePlayer(input) {
   const styles = BAT_STYLES_FOR_ROLE[p.role];
   if (!styles.includes(p.battingStyle)) p.battingStyle = styles[0];
   if (!TECHNIQUES[p.technique]) p.technique = 'balanced';
-  if (p.role === ROLE.BATSMAN || p.role === ROLE.WICKETKEEPER) {
+  if (p.role === ROLE.WICKETKEEPER) {
     p.bowlingType = null;
+  } else if (p.role === ROLE.BATSMAN) {
+    if (!isBowlingType(p.bowlingType)) p.bowlingType = null;   // part-time bowling is optional
   } else if (!isBowlingType(p.bowlingType)) {
     p.bowlingType = null; // left empty on purpose so validation reports it
   }
@@ -200,7 +205,7 @@ export function playerTagline(p) {
   if (p.role === ROLE.WICKETKEEPER) parts.push(p.battingStyle === 'tailender' ? 'Keeper only' : `Keeper-${BAT_STYLE_LABELS[p.battingStyle]}`);
   else if (p.role === ROLE.BATSMAN) parts.push(BAT_STYLE_LABELS[p.battingStyle]);
   else if (p.role === ROLE.ALLROUNDER) parts.push(AR_TYPES[p.arType]);
-  if (p.bowlingType) parts.push(BOWLING_TYPES[p.bowlingType].label);
+  if (p.bowlingType) parts.push(p.role === ROLE.BATSMAN ? `part-time ${BOWLING_TYPES[p.bowlingType].label.toLowerCase()}` : BOWLING_TYPES[p.bowlingType].label);
   if (p.role !== ROLE.BOWLER) parts.push(TECHNIQUES[p.technique].short);
   return parts.join(' · ');
 }

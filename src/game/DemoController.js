@@ -2,7 +2,7 @@
 // in the real simulation, shown with a slow orbiting or broadcast camera.
 
 import { MatchEngine } from './MatchEngine.js';
-import { generateCpuTeam } from './TeamManager.js';
+import { nationalTeams, matchKit } from './League.js';
 import { ensureBowler, buildDeliverySim } from './MatchSim.js';
 import { RNG } from '../utils/Random.js';
 import { ballWear } from '../scene/BallLook.js';
@@ -20,8 +20,9 @@ export class DemoController {
   start(camMode = 'menu') {
     this.active = true;
     this.camMode = camMode;
-    const a = generateCpuTeam(this.rng, { difficulty: 'hard' });
-    const b = generateCpuTeam(this.rng, { difficulty: 'hard', avoidName: a.name });
+    // Two national sides (as shipped) in kits that don't clash.
+    const [a, b0] = this.rng.shuffle(nationalTeams()).slice(0, 2);
+    const b = matchKit(b0, a);
     this.engine = new MatchEngine({ teams: [a, b], config: { overs: 20, difficulty: 'normal' }, toss: { winner: a.id, decision: 'bat' } });
     this.overCount = 0;
     this.nextBall();

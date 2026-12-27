@@ -1,42 +1,32 @@
-// Squad creation, playing-XI composition rules and validation.
+// Squads, the playing XI (any 11 with a wicketkeeper) and validation.
 // Pure functions only (no DOM, no Three.js) so they can be unit tested.
 
 import {
-  ROLE, slotCategory, SLOT_LABELS, normalizePlayer, playerProblems, overallRating, canBowl,
-  batScore, bowlScore, BOWLING_TYPES,
+  ROLE, slotCategory, normalizePlayer, playerProblems, overallRating, canBowl,
+  batScore, bowlScore, fieldScore, BOWLING_TYPES,
 } from './PlayerAttributes.js';
 import { RNG, clamp, uid } from '../utils/Random.js';
 import { randomName, CPU_TEAMS } from './NameGenerator.js';
 
-export const SQUAD_SIZE = 15;
+export const SQUAD_SIZE = 15;     // the usual squad: what a new team starts with
+export const MAX_SQUAD = 20;      // room for 5 more players of your own
+export const MIN_SQUAD = 11;
 export const XI_SIZE = 11;
 
 /**
- * Initial playing-XI configuration:
- *  - 6 designated batting slots: exactly 3 Attackers, exactly 2 Defensive batsmen, at least 1 All-rounder
- *  - 5 full-time bowlers: at least 2 specialist spinners and at least 3 fast/medium bowlers
- *    (with 11 players this works out to exactly 2 + 3)
- *  - exactly 1 wicketkeeper, who must also fill an Attacker or Defensive batting slot
+ * Playing-XI rules: any 11 players from the squad, one of whom keeps wicket. There are no quotas for
+ * batters, bowlers or all-rounders. If an XI is short of bowlers, batters bowl part-time in the match.
  */
-export const XI_RULES = Object.freeze({
-  attackers: 3,
-  defensive: 2,
-  allroundersMin: 1,
-  battingSlots: 6,
-  bowlersMin: 5,
-  spinnersMin: 2,
-  paceMin: 3,
-  keepers: 1,
-  total: XI_SIZE,
-});
+export const XI_RULES = Object.freeze({ total: XI_SIZE, keepersMin: 1 });
 
 const nameOf = p => (p && p.name && p.name.trim()) || `#${p?.number ?? '?'}`;
 const listNames = (players, max = 4) => {
   const names = players.map(nameOf);
   return names.length > max ? `${names.slice(0, max).join(', ')} +${names.length - max} more` : names.join(', ');
 };
+const isSpin = p => BOWLING_TYPES[p.bowlingType]?.kind === 'spin';
 
-/** Count XI slot categories for a list of selected players. */
+/** What a selection is made of (for information: none of these are quotas). */
 export function countComposition(selected) {
   const c = { attackers: 0, defensive: 0, allrounders: 0, spinners: 0, pace: 0, keepers: 0, keeperOnly: 0, invalid: 0 };
   for (const p of selected) {
@@ -44,24 +34,25 @@ export function countComposition(selected) {
     if (cat === 'attacker') c.attackers++;
     else if (cat === 'defensive') c.defensive++;
     else if (cat === 'allrounder') c.allrounders++;
-    else if (cat === 'spinner') c.spinners++;
-    else if (cat === 'pace') c.pace++;
     else if (cat === 'keeperOnly') c.keeperOnly++;
-    else c.invalid++;
+    else if (cat === 'invalid') c.invalid++;
+    if (canBowl(p)) { if (isSpin(p)) c.spinners++; else c.pace++; }
     if (p.role === ROLE.WICKETKEEPER) c.keepers++;
   }
-  c.battingSlots = c.attackers + c.defensive + c.allrounders;
-  c.bowlers = c.spinners + c.pace;
+  c.bowlers = c.spinners + c.pace;          // every bowling option, part-timers included
+  c.specialists = selected.filter(p => p.role === ROLE.BOWLER || p.role === ROLE.ALLROUNDER).filter(canBowl).length;
   c.total = selected.length;
   return c;
 }
 
 /**
- * Validates a playing XI chosen from a squad.
- * @returns {{ok:boolean, errors:{code:string,message:string,players?:string[]}[], lines:object[], counts:object, slots:object}}
+ * Validates a playing XI chosen from a squad: 11 different players from the squad, set up properly, with a
+ * wicketkeeper among them. Warnings are advice only (e.g. few bowlers) and never block a match.
+ * @returns {{ok:boolean, errors:{code:string,message:string,players?:string[]}[], warnings:string[], lines:object[], counts:object, slots:object}}
  */
 export function validatePlayingXI(squad, xiIds) {
   const errors = [];
+  const warnings = [];
   const byId = new Map(squad.map(p => [p.id, p]));
   const ids = Array.isArray(xiIds) ? xiIds : [];
 
@@ -80,111 +71,60 @@ export function validatePlayingXI(squad, xiIds) {
   if (dupes.size) errors.push({ code: 'duplicate', message: `A player can only be selected once (${listNames([...dupes].map(id => byId.get(id)).filter(Boolean))}).`, players: [...dupes] });
   if (unknown.length) errors.push({ code: 'unknown', message: `${unknown.length} selected player(s) are not in the squad.` });
 
-  const c = countComposition(selected);
-  const remaining = squad.filter(p => !seen.has(p.id));
-  const available = cat => remaining.filter(p => slotCategory(p) === cat);
-  const selectedOf = cat => selected.filter(p => slotCategory(p) === cat);
-
-  // Broken player setups first: they can't count towards any slot.
   for (const p of selected) {
     const probs = playerProblems(p);
     if (probs.length) errors.push({ code: 'player', message: probs[0], players: [p.id] });
   }
 
-  if (c.total !== XI_RULES.total) {
+  const c = countComposition(selected);
+  if (c.total !== XI_SIZE) {
     errors.push({
       code: 'total',
-      message: c.total < XI_RULES.total
-        ? `Select ${XI_RULES.total - c.total} more player${XI_RULES.total - c.total > 1 ? 's' : ''} (${c.total}/11).`
-        : `Too many players selected (${c.total}/11). Remove ${c.total - XI_RULES.total}.`,
+      message: c.total < XI_SIZE
+        ? `Select ${XI_SIZE - c.total} more player${XI_SIZE - c.total > 1 ? 's' : ''} (${c.total}/11).`
+        : `Too many players selected (${c.total}/11). Remove ${c.total - XI_SIZE}.`,
     });
   }
 
-  const exact = (key, count, target, cat, label) => {
-    if (count < target) {
-      const av = available(cat);
-      errors.push({ code: key, message: `Need ${target - count} more ${label}${target - count > 1 ? 's' : ''} (${count}/${target}).${av.length ? ` Available: ${listNames(av)}.` : ' None left in the squad — edit a player\'s role.'}` });
-    } else if (count > target) {
-      errors.push({ code: key, message: `Too many ${label}s (${count}/${target}). Deselect one of: ${listNames(selectedOf(cat))}.`, players: selectedOf(cat).map(p => p.id) });
-    }
-  };
-  exact('attackers', c.attackers, XI_RULES.attackers, 'attacker', 'Attacker');
-  exact('defensive', c.defensive, XI_RULES.defensive, 'defensive', 'Defensive batsman');
-
-  if (c.allrounders < XI_RULES.allroundersMin) {
-    const av = available('allrounder');
-    errors.push({ code: 'allrounders', message: `An All-rounder must fill one of the 6 batting slots (0/1).${av.length ? ` Available: ${listNames(av)}.` : ' The squad has no all-rounder with a bowling type.'}` });
-  }
-  if (c.battingSlots > XI_RULES.battingSlots) {
-    errors.push({ code: 'battingSlots', message: `Too many designated batters (${c.battingSlots}/6). The 6 batting slots are 3 Attackers, 2 Defensive batsmen and 1 All-rounder.` });
+  const remaining = squad.filter(p => !seen.has(p.id));
+  if (c.keepers === 0) {
+    const av = remaining.filter(p => p.role === ROLE.WICKETKEEPER);
+    errors.push({ code: 'keeper', message: `Pick a wicketkeeper.${av.length ? ` Available: ${listNames(av)}.` : ' Make one of your players a wicketkeeper in Manage Players.'}` });
   }
 
-  if (c.spinners < XI_RULES.spinnersMin) {
-    const av = available('spinner');
-    errors.push({ code: 'spinners', message: `Need ${XI_RULES.spinnersMin - c.spinners} more specialist spinner${XI_RULES.spinnersMin - c.spinners > 1 ? 's' : ''} (${c.spinners}/2). Fast/medium bowlers and all-rounders can't fill a spin slot.${av.length ? ` Available: ${listNames(av)}.` : ''}` });
-  }
-  if (c.pace < XI_RULES.paceMin) {
-    const av = available('pace');
-    errors.push({ code: 'pace', message: `Need ${XI_RULES.paceMin - c.pace} more fast/medium bowler${XI_RULES.paceMin - c.pace > 1 ? 's' : ''} (${c.pace}/3). Spinners and all-rounders can't fill a pace slot.${av.length ? ` Available: ${listNames(av)}.` : ''}` });
-  }
-  if (c.bowlers < XI_RULES.bowlersMin) {
-    errors.push({ code: 'bowlers', message: `Pick at least 5 full-time bowlers (${c.bowlers}/5). All-rounders don't count as full-time bowlers.` });
-  }
-  // With 6 batting slots and 11 players, the initial setup is exactly 2 spinners + 3 pace.
-  if (c.spinners > XI_RULES.spinnersMin && c.pace >= XI_RULES.paceMin) {
-    errors.push({ code: 'spinners', message: `The initial setup uses exactly 2 specialist spinners (${c.spinners} selected). Deselect one of: ${listNames(selectedOf('spinner'))}.`, players: selectedOf('spinner').map(p => p.id) });
-  }
-  if (c.pace > XI_RULES.paceMin && c.spinners >= XI_RULES.spinnersMin) {
-    errors.push({ code: 'pace', message: `The initial setup uses exactly 3 fast/medium bowlers (${c.pace} selected). Deselect one of: ${listNames(selectedOf('pace'))}.`, players: selectedOf('pace').map(p => p.id) });
+  if (squad.length < MIN_SQUAD || squad.length > MAX_SQUAD) {
+    errors.push({ code: 'squad', message: `A squad has ${MIN_SQUAD} to ${MAX_SQUAD} players (currently ${squad.length}).` });
   }
 
-  // Wicketkeeper
-  const keepersSel = selected.filter(p => p.role === ROLE.WICKETKEEPER);
-  const keeperOnly = selected.filter(p => slotCategory(p) === 'keeperOnly');
-  if (keeperOnly.length) {
-    errors.push({ code: 'keeperOnly', message: `${listNames(keeperOnly)} is set up as keeper-only. Every XI slot is a batting or bowling slot, so the wicketkeeper must also bat as an Attacker or Defensive batsman.`, players: keeperOnly.map(p => p.id) });
+  if (c.total === XI_SIZE) {
+    if (c.bowlers < 5) warnings.push(`Only ${c.bowlers} bowling option${c.bowlers === 1 ? '' : 's'}: batters will bowl part-time to get through the overs.`);
+    if (c.bowlers >= 3 && !c.spinners) warnings.push('No spinner in this XI.');
   }
-  if (keepersSel.length === 0) {
-    const av = remaining.filter(p => p.role === ROLE.WICKETKEEPER && slotCategory(p) !== 'keeperOnly');
-    errors.push({ code: 'keeper', message: `Select a wicketkeeper (0/1). The keeper fills one of the Attacker/Defensive slots.${av.length ? ` Available: ${listNames(av)}.` : ' No batting-capable keeper in the squad.'}` });
-  } else if (keepersSel.length > 1) {
-    errors.push({ code: 'keeper', message: `Only one wicketkeeper can play (${keepersSel.length} selected: ${listNames(keepersSel)}).`, players: keepersSel.map(p => p.id) });
-  }
-
-  const invalid = selected.filter(p => slotCategory(p) === 'invalid');
-  if (invalid.length && !errors.some(e => e.code === 'player')) {
-    errors.push({ code: 'invalid', message: `${listNames(invalid)} can't fill any slot with their current role setup.`, players: invalid.map(p => p.id) });
-  }
-
-  const squadOk = squad.length === SQUAD_SIZE;
-  if (!squadOk) errors.push({ code: 'squad', message: `The squad must have exactly 15 players (currently ${squad.length}).` });
 
   const lines = [
-    { key: 'attackers', label: 'Attackers', count: c.attackers, target: 3, mode: 'exact' },
-    { key: 'defensive', label: 'Defensive batsmen', count: c.defensive, target: 2, mode: 'exact' },
-    { key: 'allrounders', label: 'All-rounders in batting slots', count: c.allrounders, target: 1, mode: 'min' },
-    { key: 'battingSlots', label: 'Designated batting slots', count: c.battingSlots, target: 6, mode: 'exact' },
-    { key: 'keeper', label: 'Wicketkeeper (bats in top 6)', count: keepersSel.length - keeperOnly.length, target: 1, mode: 'exact' },
-    { key: 'bowlers', label: 'Full-time bowlers', count: c.bowlers, target: 5, mode: 'min' },
-    { key: 'spinners', label: 'Specialist spinners', count: c.spinners, target: 2, mode: 'min' },
-    { key: 'pace', label: 'Fast/medium bowlers', count: c.pace, target: 3, mode: 'min' },
-    { key: 'total', label: 'Total selected players', count: c.total, target: 11, mode: 'exact' },
-    { key: 'squad', label: 'Squad size', count: squad.length, target: 15, mode: 'exact' },
+    { key: 'total', label: 'Players selected', count: c.total, target: XI_SIZE, mode: 'exact' },
+    { key: 'keeper', label: 'Wicketkeeper', count: c.keepers, target: 1, mode: 'min' },
+    { key: 'bowlers', label: 'Bowling options', count: c.bowlers, mode: 'info' },
+    { key: 'pace', label: 'Fast / medium', count: c.pace, mode: 'info' },
+    { key: 'spinners', label: 'Spinners', count: c.spinners, mode: 'info' },
+    { key: 'allrounders', label: 'All-rounders', count: selected.filter(p => p.role === ROLE.ALLROUNDER).length, mode: 'info' },
+    { key: 'squad', label: 'Squad size', count: squad.length, target: `${MIN_SQUAD}–${MAX_SQUAD}`, mode: 'range' },
   ];
   for (const l of lines) {
-    l.ok = l.mode === 'exact' ? l.count === l.target : l.count >= l.target;
+    l.ok = l.mode === 'exact' ? l.count === l.target : l.mode === 'min' ? l.count >= l.target
+      : l.mode === 'range' ? l.count >= MIN_SQUAD && l.count <= MAX_SQUAD : true;
     if (errors.some(e => e.code === l.key)) l.ok = false;
   }
 
   const slots = {};
   for (const p of selected) slots[p.id] = slotCategory(p);
-  return { ok: errors.length === 0, errors, lines, counts: c, slots };
+  return { ok: errors.length === 0, errors, warnings, lines, counts: c, slots };
 }
 
-/** Validates the 15-player squad itself (names, numbers, roles, and that a legal XI exists). */
+/** Validates the squad itself: 11 to 20 players, names, numbers, roles, and a wicketkeeper. */
 export function validateSquad(squad) {
   const errors = [];
-  if (squad.length !== SQUAD_SIZE) errors.push({ code: 'size', message: `The squad must have exactly 15 players (currently ${squad.length}).` });
+  if (squad.length < MIN_SQUAD || squad.length > MAX_SQUAD) errors.push({ code: 'size', message: `A squad has ${MIN_SQUAD} to ${MAX_SQUAD} players (currently ${squad.length}).` });
   for (const p of squad) for (const m of playerProblems(p)) errors.push({ code: 'player', message: m, players: [p.id] });
   const numbers = new Map();
   for (const p of squad) {
@@ -192,7 +132,7 @@ export function validateSquad(squad) {
     numbers.get(p.number).push(p);
   }
   for (const [num, ps] of numbers) {
-    if (ps.length > 1) errors.push({ code: 'number', message: `Jersey number ${num} is used by ${listNames(ps)}.`, players: ps.map(p => p.id) });
+    if (ps.length > 1) errors.push({ code: 'number', message: `Shirt number ${num} is used by ${listNames(ps)}.`, players: ps.map(p => p.id) });
   }
   const ids = new Set();
   for (const p of squad) {
@@ -206,42 +146,73 @@ export function validateSquad(squad) {
 
 /** Can this squad produce at least one legal XI? Lists what's missing if not. */
 export function canFormValidXI(squad) {
-  const pick = autoSelectXI(squad);
-  if (pick) return { ok: true, missing: [] };
+  const fit = squad.filter(p => playerProblems(p).length === 0);
   const missing = [];
-  const by = cat => squad.filter(p => slotCategory(p) === cat);
-  const keepers = squad.filter(p => p.role === ROLE.WICKETKEEPER && slotCategory(p) !== 'keeperOnly');
-  if (!keepers.length) missing.push('The squad needs a wicketkeeper who can bat (Attacker or Defensive style).');
-  if (by('attacker').length < 3) missing.push(`The squad needs at least 3 Attackers (has ${by('attacker').length}, including keepers).`);
-  if (by('defensive').length < 2) missing.push(`The squad needs at least 2 Defensive batsmen (has ${by('defensive').length}, including keepers).`);
-  if (by('allrounder').length < 1) missing.push('The squad needs at least 1 All-rounder who can bowl.');
-  if (by('spinner').length < 2) missing.push(`The squad needs at least 2 specialist spinners (has ${by('spinner').length}).`);
-  if (by('pace').length < 3) missing.push(`The squad needs at least 3 fast/medium bowlers (has ${by('pace').length}).`);
-  if (!missing.length) missing.push('No legal XI can be formed with one wicketkeeper: too many of the batters are keepers.');
-  return { ok: false, missing };
+  if (fit.length < XI_SIZE) missing.push(`The squad needs at least 11 players who are set up correctly (has ${fit.length}).`);
+  if (!fit.some(p => p.role === ROLE.WICKETKEEPER)) missing.push('The squad needs a wicketkeeper.');
+  return { ok: missing.length === 0, missing };
 }
 
-/** Best-rated legal XI for a squad, or null if none exists. */
+// How much each batting position and each bowling option counts when the computer weighs up an XI:
+// the top six batters and five bowlers matter most, the rest a little.
+const BAT_WEIGHTS = [1, 1, 1, 1, 1, 0.9, 0.5, 0.25, 0.12, 0.06, 0.03];
+const BOWL_WEIGHTS = [1.1, 1.1, 1, 1, 1, 0.35, 0.15, 0.05];
+
+/** How strong an XI looks: batting depth, five good bowlers with some variety, a keeper, fielding. */
+export function xiStrength(players) {
+  const bats = players.map(batScore).sort((a, b) => b - a);
+  let v = bats.reduce((s, x, i) => s + x * (BAT_WEIGHTS[i] ?? 0), 0);
+  const bowlers = players.filter(canBowl).sort((a, b) => bowlScore(b) - bowlScore(a));
+  // A missing bowler is a part-timer from the batting, and they're poor.
+  BOWL_WEIGHTS.forEach((w, i) => { v += w * (bowlers[i] ? bowlScore(bowlers[i]) : i < 5 ? 15 : 0); });
+  const top = bowlers.slice(0, 5);
+  const spin = top.filter(isSpin).length, pace = top.length - spin;
+  if (spin >= 1) v += 6;
+  if (pace >= 2) v += 6;
+  if (pace >= 3) v += 5;
+  const keepers = players.filter(p => p.role === ROLE.WICKETKEEPER);
+  if (keepers.length) v += 0.3 * Math.max(...keepers.map(k => k.catching));
+  v += 0.04 * players.reduce((s, p) => s + fieldScore(p), 0);
+  return v;
+}
+
+/** The strongest-looking XI with a wicketkeeper, or null if the squad can't field one. */
 export function autoSelectXI(squad) {
-  const sortBy = (arr, f) => arr.slice().sort((a, b) => f(b) - f(a));
-  const keepers = squad.filter(p => p.role === ROLE.WICKETKEEPER && slotCategory(p) !== 'keeperOnly' && playerProblems(p).length === 0);
-  let best = null;
-  for (const k of keepers) {
-    const pool = squad.filter(p => p.role !== ROLE.WICKETKEEPER && playerProblems(p).length === 0);
-    const kCat = slotCategory(k);
-    const needA = 3 - (kCat === 'attacker' ? 1 : 0);
-    const needD = 2 - (kCat === 'defensive' ? 1 : 0);
-    const att = sortBy(pool.filter(p => slotCategory(p) === 'attacker'), batScore).slice(0, needA);
-    const def = sortBy(pool.filter(p => slotCategory(p) === 'defensive'), batScore).slice(0, needD);
-    const ar = sortBy(pool.filter(p => slotCategory(p) === 'allrounder'), overallRating).slice(0, 1);
-    const sp = sortBy(pool.filter(p => slotCategory(p) === 'spinner'), bowlScore).slice(0, 2);
-    const pc = sortBy(pool.filter(p => slotCategory(p) === 'pace'), bowlScore).slice(0, 3);
-    if (att.length < needA || def.length < needD || ar.length < 1 || sp.length < 2 || pc.length < 3) continue;
-    const xi = [k, ...att, ...def, ...ar, ...sp, ...pc];
-    const score = xi.reduce((s, p) => s + overallRating(p), 0);
-    if (!best || score > best.score) best = { xi, score };
+  const pool = squad.filter(p => playerProblems(p).length === 0);
+  const keepers = pool.filter(p => p.role === ROLE.WICKETKEEPER);
+  if (pool.length < XI_SIZE || !keepers.length) return null;
+  // Start from the best keeper, the five best bowlers and the best batters, then swap players in and
+  // out while that makes the side stronger.
+  const keeper = keepers.slice().sort((a, b) => overallRating(b) - overallRating(a))[0];
+  let xi = [keeper];
+  xi.push(...pool.filter(p => p !== keeper && p.role !== ROLE.BATSMAN && canBowl(p)).sort((a, b) => bowlScore(b) - bowlScore(a)).slice(0, 5));
+  for (const p of pool.filter(p => !xi.includes(p)).sort((a, b) => batScore(b) - batScore(a))) if (xi.length < XI_SIZE) xi.push(p);
+  let best = xiStrength(xi);
+  for (let iter = 0; iter < 40; iter++) {
+    let next = null;
+    const bench = pool.filter(p => !xi.includes(p));
+    for (let i = 0; i < xi.length; i++) {
+      for (const b of bench) {
+        const cand = xi.slice();
+        cand[i] = b;
+        if (!cand.some(p => p.role === ROLE.WICKETKEEPER)) continue;
+        const v = xiStrength(cand);
+        if (v > best + 1e-9) { best = v; next = cand; }
+      }
+    }
+    if (!next) break;
+    xi = next;
   }
-  return best ? best.xi.map(p => p.id) : null;
+  return xi.map(p => p.id);
+}
+
+/** A team's XI, made legal if it isn't (players released, squad edited): the computer picks one. */
+export function ensureTeamXI(team) {
+  const ids = new Set(team.players.map(p => p.id));
+  let xi = (team.xi || []).filter(id => ids.has(id));
+  if (!validatePlayingXI(team.players, xi).ok) xi = autoSelectXI(team.players) || xi;
+  const order = reconcileBattingOrder(team.players, xi, team.battingOrder);
+  return { ...team, xi, battingOrder: order };
 }
 
 /** Sensible batting order: openers, the middle order with the keeper at 5, all-rounder, then bowlers. */

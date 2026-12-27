@@ -7,6 +7,7 @@ import {
 } from './CricketRules.js';
 import { canBowl, BOWLING_TYPES, ROLE } from './PlayerAttributes.js';
 import { reconcileBattingOrder, validatePlayingXI } from './TeamManager.js';
+import { uid } from '../utils/Random.js';
 
 const SAVE_VERSION = 2;
 
@@ -35,6 +36,42 @@ export function teamSnapshot(team) {
   };
 }
 
+/** The wicketkeeper of a side: the best gloveman among its keepers (or, with none, the last player). */
+export function sideKeeper(players) {
+  const keepers = players.filter(p => p.role === ROLE.WICKETKEEPER);
+  if (!keepers.length) return players[players.length - 1];
+  return keepers.reduce((a, b) => (b.catching > a.catching ? b : a));
+}
+
+/** Bowlers a side needs to get through an innings: each may bowl a fifth of the overs, never two in a row. */
+export function bowlersNeeded(cfg) {
+  if (cfg.format === 'test') return 2;
+  const cap = maxOversPerBowler(cfg.overs);
+  return Math.max(2, Math.ceil(cfg.overs / cap));
+}
+
+/**
+ * An XI can be any 11, so it may be short of bowlers. For this match only, the batters with the best
+ * bowling ratings (never the keeper) turn their arm over as part-time medium pacers until there are enough.
+ */
+export function ensureBowlingOptions(team, cfg) {
+  const need = bowlersNeeded(cfg);
+  let have = team.players.filter(canBowl).length;
+  if (have >= need) return [];
+  const keeper = sideKeeper(team.players);
+  const added = [];
+  const extras = team.players.filter(p => !canBowl(p) && p !== keeper)
+    .sort((a, b) => (b.bowlAccuracy + b.bowlMovement) - (a.bowlAccuracy + a.bowlMovement));
+  for (const p of extras) {
+    if (have >= need) break;
+    p.bowlingType = 'medium';
+    p.partTime = true;
+    added.push(p.id);
+    have++;
+  }
+  return added;
+}
+
 export class MatchEngine {
   /**
    * @param {object} o
@@ -50,13 +87,17 @@ export class MatchEngine {
       if (!v.ok) throw new Error(`${t.name} does not have a legal XI: ${v.errors[0].message}`);
     }
     const snaps = teams.map(teamSnapshot);
+    if (snaps[0].id === snaps[1].id) throw new Error('A team cannot play itself');
     const winner = toss.winner;
     const other = snaps.find(t => t.id !== winner).id;
     const battingFirst = toss.decision === 'bat' ? winner : other;
     const cfg = { overs: 5, difficulty: 'normal', format: 'limited', freeHit: true, ...config };
     if (cfg.format === 'test') { cfg.days = cfg.days || TEST.days; cfg.oversPerDay = cfg.oversPerDay || TEST.oversPerDay; cfg.freeHit = false; }
+    for (const t of snaps) ensureBowlingOptions(t, cfg);
     this.state = {
       version: SAVE_VERSION,
+      id: uid('m'),            // career statistics are added once per match id
+      startedAt: Date.now(),
       config: cfg,
       teams: snaps,
       toss: { ...toss },
@@ -106,8 +147,7 @@ export class MatchEngine {
   get bowler() { return this.player(this.innings?.currentBowler); }
 
   keeper(teamId) {
-    const t = this.team(teamId);
-    return t.players.find(p => p.role === ROLE.WICKETKEEPER) || t.players[t.players.length - 1];
+    return sideKeeper(this.team(teamId).players);
   }
 
   bowlingOptions(teamId = this.innings?.bowlingTeam) {

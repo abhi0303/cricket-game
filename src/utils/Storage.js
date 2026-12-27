@@ -16,12 +16,13 @@ export const Storage = {
 
 export const DEFAULT_SETTINGS = {
   overs: 5,
-  format: 'limited',      // 'limited' (5/10/20 overs) or 'test' (5 days, 90 overs a day)
+  format: 'limited',      // 'limited' (2/5/10/20/50 overs) or 'test' (5 days, 90 overs a day)
   freeHit: true,          // free hit after a no-ball (limited overs only)
   difficulty: 'normal',
   stadium: 'harbour',
   timeOfDay: 'day',
-  opponent: 'random',
+  myTeam: null,           // id of the team you play as (null: your own club)
+  opponent: 'random',     // a team id, or 'random'
   tossMode: 'coin',
   userBatsFirst: true,
   sound: true,
