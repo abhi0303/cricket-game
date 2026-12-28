@@ -1,4 +1,5 @@
-// Scenery outside the stadium: city skyline + harbour, or hills; trees and clouds. opts.inner: nothing is placed
+// Scenery outside the stadium: city skyline + harbour, or hills and trees (the clouds are painted in the sky, see
+// Textures.skyTexture). opts.inner: nothing is placed
 // closer than this to the centre (the stands of the stadium model reach about 180 m).
 import * as THREE from 'three';
 import { GeoBuilder } from './GeoBuilder.js';
@@ -85,20 +86,6 @@ export function buildScenery(type, mat, quality = 'medium', { inner = 0 } = {}) 
   }
   group.add(trunkMesh, crownMesh);
 
-  // Clouds
-  const clouds = new THREE.Group();
-  const cloudMat = new THREE.MeshLambertMaterial({ color: '#ffffff', flatShading: true, transparent: true, opacity: 0.92, fog: false });
-  for (let i = 0; i < 9; i++) {
-    const gb = new GeoBuilder();
-    const n = 4 + (Math.random() * 4 | 0);
-    for (let j = 0; j < n; j++) gb.add(new THREE.IcosahedronGeometry(14 + Math.random() * 12, 0), '#ffffff', { pos: [j * 16 - n * 8, Math.random() * 8, Math.random() * 10] });
-    const cl = gb.build(cloudMat);
-    const a = Math.random() * Math.PI * 2, r = 380 + Math.random() * 260;
-    cl.position.set(Math.sin(a) * r, 150 + Math.random() * 90, Math.cos(a) * r);
-    cl.rotation.y = a;
-    clouds.add(cl);
-  }
-  group.add(clouds);
 
   return {
     group,
@@ -108,11 +95,9 @@ export function buildScenery(type, mat, quality = 'medium', { inner = 0 } = {}) 
         windowsMat.emissive.set(night ? '#ffffff' : evening ? '#3a3a3a' : '#000000');
         windowsMat.needsUpdate = true;
       }
-      cloudMat.color.set(night ? '#2a3350' : evening ? '#ffc9a0' : '#ffffff');
-      cloudMat.opacity = night ? 0.5 : 0.92;
       if (water) water.material.color.set(night ? '#0d2236' : evening ? '#3b5d86' : '#2e6e9e');
       land.material.color.set(night ? (type === 'city' ? '#2a3128' : '#22341b') : type === 'city' ? '#6d7a66' : '#5f8a45');
     },
-    update(dt) { clouds.rotation.y += dt * 0.002; },
+    update() {},
   };
 }

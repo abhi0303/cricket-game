@@ -75,13 +75,13 @@ export class FieldMap {
     ctx.save();
     ctx.beginPath(); ctx.arc(c, c, R, 0, Math.PI * 2); ctx.clip();
     const g = ctx.createRadialGradient(c, c, R * 0.1, c, c, R);
-    g.addColorStop(0, '#3f9a45'); g.addColorStop(1, '#2c7a35');
+    g.addColorStop(0, '#3e7f3b'); g.addColorStop(1, '#2b5f2e');
     ctx.fillStyle = g; ctx.fillRect(0, 0, w, w);
-    ctx.fillStyle = 'rgba(255,255,255,0.045)';
+    ctx.fillStyle = 'rgba(255,255,255,0.04)';
     for (let i = -6; i <= 6; i += 2) ctx.fillRect(c + i * R / 6.5 - R / 13, 0, R / 6.5, w);
     ctx.restore();
     ctx.lineWidth = Math.max(1.5, w * 0.008);
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
     ctx.beginPath(); ctx.arc(c, c, R, 0, Math.PI * 2); ctx.stroke();
 
     // inner circle: two semicircles round the stumps joined by straight lines
@@ -100,15 +100,17 @@ export class FieldMap {
 
     // pitch and creases
     const [p1x, p1y] = P(-PITCH_W / 2, PITCH.half + 1.2), [p2x, p2y] = P(PITCH_W / 2, -PITCH.half - 1.2);
-    ctx.fillStyle = '#d8c38f';
+    ctx.fillStyle = '#cdb88a';
     ctx.fillRect(Math.min(p1x, p2x), Math.min(p1y, p2y), Math.abs(p2x - p1x), Math.abs(p2y - p1y));
 
-    // side labels (off side is +x for the striker)
-    ctx.font = `700 ${Math.round(w * 0.05)}px system-ui, sans-serif`;
-    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    // side labels (off side is +x for the striker), just inside the rope
+    ctx.font = `700 ${Math.round(w * 0.044)}px "Rajdhani", system-ui, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const [ox] = P(BOUNDARY_RADIUS * 0.8, 0), [lx] = P(-BOUNDARY_RADIUS * 0.8, 0);
-    ctx.fillText('OFF', ox, c); ctx.fillText('LEG', lx, c);
+    for (const [t, x] of [['OFF', ox], ['LEG', lx]]) {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillText(t, x, c + w * 0.004);
+      ctx.fillStyle = 'rgba(255,255,255,0.82)'; ctx.fillText(t, x, c);
+    }
 
     // The batter's aim: a gold wedge from the striker to the rope, with the line the shot will take.
     if (o.aim) {
@@ -140,17 +142,24 @@ export class FieldMap {
       ctx.restore();
     }
 
-    const disc = (x, z, fill, stroke, rad = dot, lw = w * 0.007) => {
+    // markers: fielders are discs, the keeper a square and the bowler a diamond (gold edged), the batters small discs
+    const marker = (x, z, fill, stroke, { rad = dot, lw = w * 0.007, shape = 'disc' } = {}) => {
       const [px, py] = P(x, z);
-      ctx.beginPath(); ctx.arc(px, py, rad, 0, Math.PI * 2);
-      ctx.fillStyle = fill; ctx.fill();
+      const path = (r) => {
+        ctx.beginPath();
+        if (shape === 'square') { if (ctx.roundRect) ctx.roundRect(px - r, py - r, r * 2, r * 2, r * 0.35); else ctx.rect(px - r, py - r, r * 2, r * 2); }
+        else if (shape === 'diamond') { ctx.moveTo(px, py - r * 1.25); ctx.lineTo(px + r * 1.25, py); ctx.lineTo(px, py + r * 1.25); ctx.lineTo(px - r * 1.25, py); ctx.closePath(); }
+        else ctx.arc(px, py, r, 0, Math.PI * 2);
+      };
+      path(rad + lw * 1.4); ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fill();   // a soft edge so they lift off the grass
+      path(rad); ctx.fillStyle = fill; ctx.fill();
       ctx.lineWidth = lw; ctx.strokeStyle = stroke; ctx.stroke();
     };
-    for (const f of o.fielders) disc(f.x, f.z, o.fieldColor, '#ffffff');
-    if (o.keeper) disc(o.keeper.x, o.keeper.z, o.fieldColor, '#ffd166');
-    if (o.bowler) disc(o.bowler.x, o.bowler.z, o.fieldColor, '#ffd166', dot * 0.85);
-    for (const b of o.batters || []) disc(b.x, b.z, o.batColor, '#06d6a0', dot * 0.85);
-    if (o.ball) disc(o.ball.x, o.ball.z, '#ffffff', '#b3121a', dot * 0.6, w * 0.01);
-    else if (o.trail) disc(o.trail.to.x, o.trail.to.z, '#ffffff', '#b3121a', dot * 0.6, w * 0.01);
+    for (const f of o.fielders) marker(f.x, f.z, o.fieldColor, '#ffffff');
+    if (o.keeper) marker(o.keeper.x, o.keeper.z, o.fieldColor, '#f4d98c', { shape: 'square', rad: dot * 0.9, lw: w * 0.009 });
+    if (o.bowler) marker(o.bowler.x, o.bowler.z, o.fieldColor, '#f4d98c', { shape: 'diamond', rad: dot * 0.85, lw: w * 0.009 });
+    for (const b of o.batters || []) marker(b.x, b.z, o.batColor, '#ffffff', { rad: dot * 0.7, lw: w * 0.006 });
+    if (o.ball) marker(o.ball.x, o.ball.z, '#ffffff', '#b3121a', { rad: dot * 0.6, lw: w * 0.01 });
+    else if (o.trail) marker(o.trail.to.x, o.trail.to.z, '#ffffff', '#b3121a', { rad: dot * 0.6, lw: w * 0.01 });
   }
 }

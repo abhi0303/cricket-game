@@ -209,7 +209,8 @@ export class MatchController {
   cameraContext() {
     if ((this.state === 'replay' || this.state === 'review') && this.camCtx) return this.camCtx;
     const sim = this.sim;
-    return { frameYaw: this.app.stadium.frame.rotation.y, bowler: sim?.bowler, ball: sim?.ball?.p };
+    const b = sim?.ball;
+    return { frameYaw: this.app.stadium.frame.rotation.y, bowler: sim?.bowler, ball: b?.p, ballV: b && !b.holder && (b.state === 'batted' || b.state === 'thrown') ? b.v : null };
   }
 
   /** Which end the player's chosen camera watches from (the follow camera stays on that end). */

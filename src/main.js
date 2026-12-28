@@ -25,6 +25,7 @@ setCharacterEnvironment(renderer);
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 2200);
 const cameras = new CameraManager(camera);
 const view = new MatchView(stadium, { shadows: settings.quality !== 'low', quality: settings.quality });
+view.setCamera(camera, renderer);
 const keyboard = new KeyboardControls(window);
 const gamepad = new GamepadControls();
 const touch = new TouchControls();
@@ -155,11 +156,12 @@ function frame(now) {
   acc = 0;
   governor.frame(frameMs);
   input.update(dt);
-  if (showcase) { showcase.update(dt); stadium.update(dt, now / 1000); renderer.render(stadium.scene, camera); return; }
+  if (showcase) { showcase.update(dt); stadium.update(dt, now / 1000); stadium.fitShadows(camera, null); renderer.render(stadium.scene, camera); return; }
   const ctx = app.update(dt);
   syncTouch();
   stadium.update(dt, now / 1000);
   cameras.update(dt, ctx || {});
+  stadium.fitShadows(camera, cameras.target);
   if (physicsDebug) { fpsAvg += (1 / Math.max(1e-3, dt) - fpsAvg) * 0.1; physicsDebug.update(app.match?.sim || app.demo.sim, fpsAvg); }
   renderer.render(stadium.scene, camera);
 }
@@ -176,7 +178,7 @@ window.__game = {
   app, stadium, cameras, view, renderer, input, keyboard, touch, syncTouch, governor, camera, fitView,
   /** Advance the game by `sec` seconds of simulated frames without rendering. */
   step(sec = 1) {
-    for (let i = 0; i < Math.round(sec * 60); i++) { input.update(); const c = app.update(1 / 60); stadium.update(1 / 60, i / 60); cameras.update(1 / 60, c || {}); }
+    for (let i = 0; i < Math.round(sec * 60); i++) { input.update(); const c = app.update(1 / 60); stadium.update(1 / 60, i / 60); cameras.update(1 / 60, c || {}); stadium.fitShadows(camera, cameras.target); }
     renderer.render(stadium.scene, camera);
     const m = app.match;
     return m ? `${m.state} ${m.sim?.phase} t=${m.sim?.t.toFixed(2)}` : `menu:${app.screen}`;

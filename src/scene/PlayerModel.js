@@ -239,7 +239,41 @@ export class PlayerModel {
       blendPose(this.pose, this.prevPose, this.tmpPose, this.blend * this.blend * (3 - 2 * this.blend));
     } else copyPose(this.pose, this.tmpPose);
     this.shuffleFeet(this.pose);
+    this.applyLook(this.pose, dt);
     this.apply(this.pose);
+  }
+
+  /**
+   * Watch a point (world space, or null to stop): the head turns and tilts towards it and the upper body turns a
+   * little with it, eased in and out, so fielders, the keeper and the umpires follow the ball. Call before play().
+   */
+  setLook(target) {
+    if (!target) { this.lookTarget = null; return; }
+    (this.lookTarget || (this.lookTarget = new THREE.Vector3())).copy(target);
+  }
+
+  /** Add the look (see setLook) to a pose. */
+  applyLook(p, dt) {
+    this.lookW = this.lookW || 0;
+    this.lookW += ((this.lookTarget ? 1 : 0) - this.lookW) * Math.min(1, dt * 4);
+    if (this.lookTarget) {
+      this.root.updateWorldMatrix(true, false);
+      const d = this.root.worldToLocal(_lk.copy(this.lookTarget));
+      d.y -= 1.55;                                            // from about eye height
+      const yaw = Math.max(-80, Math.min(80, Math.atan2(d.x, d.z) / DEG));
+      const pitch = Math.max(-25, Math.min(35, Math.atan2(-d.y, Math.hypot(d.x, d.z)) / DEG));
+      if (!this.lookAng) this.lookAng = [yaw, pitch];
+      const k = Math.min(1, dt * 7);
+      this.lookAng[0] += (yaw - this.lookAng[0]) * k;
+      this.lookAng[1] += (pitch - this.lookAng[1]) * k;
+    }
+    if (this.lookW < 0.01) { this.lookW = 0; if (!this.lookTarget) this.lookAng = null; return; }
+    if (!this.lookAng) return;
+    const w = this.lookW, [yaw, pitch] = this.lookAng;
+    const tw = Math.max(-22, Math.min(22, yaw * 0.3));         // the chest takes some of the turn
+    p.torso[1] += tw * w;
+    p.head[1] += (yaw - tw) * w;
+    p.head[0] += pitch * 0.8 * w;
   }
 
   /**
@@ -646,6 +680,7 @@ const _v6 = new THREE.Vector3(), _v7 = new THREE.Vector3(), _v8 = new THREE.Vect
 const _m1 = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _m3 = new THREE.Matrix4();
 const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _qM = new THREE.Quaternion(), _qT = new THREE.Quaternion(), _qS = new THREE.Quaternion(), _qF = new THREE.Quaternion();
 const _e1 = new THREE.Euler();
+const _lk = new THREE.Vector3();
 const _pole = new THREE.Vector3();
 const _k1 = new THREE.Vector3(), _k2 = new THREE.Vector3(), _k3 = new THREE.Vector3(), _k4 = new THREE.Vector3(), _k5 = new THREE.Vector3();
 const _k6 = new THREE.Vector3(), _k7 = new THREE.Vector3(), _k8 = new THREE.Vector3(), _k9 = new THREE.Vector3(), _k10 = new THREE.Vector3();

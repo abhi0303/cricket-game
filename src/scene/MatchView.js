@@ -12,9 +12,17 @@ import { takeYaw } from '../game/DeliverySim.js';
 // How each kind of take is animated (see Animations.js TAKE_CT for when the hands meet the ball).
 const TAKE_CLIP = { catchHigh: 'takeHigh', catchChest: 'takeChest', catchLow: 'takeLow', pickup: 'takePickup', barrier: 'takeBarrier' };
 import { ballMaterial, setBallLook, registerBall } from './BallLook.js';
+import { BallTrail, DustFX, BounceWatch, DUST } from './BallFX.js';
 
-const _spinAxis = new THREE.Vector3(), _q = new THREE.Quaternion();
+const _spinAxis = new THREE.Vector3(), _q = new THREE.Quaternion(), _cam = new THREE.Vector3(), _w = new THREE.Vector3();
+// The ball is drawn at its real size (72 mm across) but never smaller than this radius on screen (CSS pixels), so it
+// can still be followed from the far end and in wide shots; at most this many times its real size.
+const BALL_R = 0.036, BALL_MODEL_R = 0.055, BALL_MIN_PX = 2.6, BALL_MAX_SCALE = 4.5;
 const SEAM_UP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);   // seam upright, along the pitch
+
+// Clips in which a player stands and watches: the head follows the ball (see PlayerModel.setLook).
+const WATCH_CLIPS = new Set(['ready', 'standField', 'crouch', 'umpire', 'waitBat', 'backUp', 'idle']);
+const _look = new THREE.Vector3();
 
 const SHOT_CLIP = {
   defend: 'shot_defend', straightDrive: 'shot_straightDrive', coverDrive: 'shot_coverDrive', flick: 'shot_flick',
@@ -50,24 +58,20 @@ export class MatchView {
     this.recording = null;
     this.replay = null;
 
-    // Ball, shadow, trail
+    // Ball, shadow, streak and dust
     // Leather ball with a stitched seam (red for Tests, white otherwise), spinning in flight.
-    this.ball = new THREE.Mesh(new THREE.SphereGeometry(0.055, 28, 18), ballMaterial());
-    registerBall(this.ball, 0.055);   // becomes the 3D ball model (leather and stitching) once it's loaded
+    this.ball = new THREE.Mesh(new THREE.SphereGeometry(BALL_MODEL_R, 28, 18), ballMaterial());
+    registerBall(this.ball, BALL_MODEL_R);   // becomes the 3D ball model (leather and stitching) once it's loaded
     this.ball.castShadow = false;
     this.ballSpin = 0;
     this.look = { whites: false, ball: 'white', wear: 0 };
     this.frame.add(this.ball);
-    this.ballShadow = new THREE.Mesh(new THREE.CircleGeometry(0.08, 12).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#000000', transparent: true, opacity: 0.35, depthWrite: false }));
+    this.ballShadow = new THREE.Mesh(new THREE.CircleGeometry(0.06, 14).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#000000', transparent: true, opacity: 0.35, depthWrite: false }));
     this.frame.add(this.ballShadow);
-    this.trailN = 18;
-    this.trailPts = new Float32Array(this.trailN * 3);
-    const tg = new THREE.BufferGeometry();
-    tg.setAttribute('position', new THREE.BufferAttribute(this.trailPts, 3));
-    this.trail = new THREE.Line(tg, new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.45 }));
-    this.trail.frustumCulled = false;
-    this.frame.add(this.trail);
-    this.trailHist = [];
+    this.trail = new BallTrail(this.frame, { radius: BALL_R });
+    this.dust = new DustFX(this.frame);
+    this.bounces = new BounceWatch();
+    this.camera = null; this.renderer = null;
 
     // Pitch marker (where the ball bounced)
     this.pitchMark = new THREE.Mesh(new THREE.RingGeometry(0.07, 0.11, 16).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.0, depthWrite: false }));
@@ -88,6 +92,40 @@ export class MatchView {
     this.band.visible = false;
     this.frame.add(this.band);
 
+  }
+
+  /** The camera the match is seen through (the streak turns to face it; the ball keeps a minimum size in it). */
+  setCamera(camera, renderer) { this.camera = camera; this.renderer = renderer; }
+
+  /** The camera's position in the delivery frame, or null. */
+  cameraLocal() { return this.camera ? this.frame.worldToLocal(_cam.copy(this.camera.position)) : null; }
+
+  /** Real size, or bigger when it would be smaller on screen than BALL_MIN_PX. */
+  sizeBall() {
+    let s = BALL_R / BALL_MODEL_R;
+    const cam = this.camera, h = this.renderer?.domElement?.clientHeight;
+    if (cam && h) {
+      const d = this.ball.getWorldPosition(_w).distanceTo(cam.position);
+      const px = BALL_R * h / (2 * Math.tan(cam.fov * Math.PI / 360) * Math.max(0.1, d));
+      if (px < BALL_MIN_PX) s *= Math.min(BALL_MAX_SCALE, BALL_MIN_PX / px);
+    }
+    this.ball.scale.setScalar(s);
+  }
+
+  /** Dust where the ball bounced: pitch dust on the strip, a smaller, fainter puff on the grass. */
+  bounceDust(b) {
+    const onPitch = Math.abs(b.x) < 1.5 && Math.abs(b.z) < 11.6;
+    const k = Math.min(1, b.vy / 7);
+    if (k < 0.15) return;
+    const p = { x: b.x, y: 0.03, z: b.z };
+    if (onPitch) this.dust.burst(p, { count: Math.round(6 + 6 * k), spread: 0.5 + 0.6 * k, up: 0.35 + 0.5 * k, s0: 0.07, s1: 0.36 + 0.3 * k, life: 0.75 + 0.45 * k, alpha: 0.3 + 0.2 * k, color: DUST.pitch });
+    else this.dust.burst(p, { count: Math.round(3 + 3 * k), spread: 0.35, up: 0.25, s0: 0.05, s1: 0.2 + 0.12 * k, life: 0.5, alpha: 0.1 + 0.08 * k, color: DUST.grass });
+  }
+
+  /** A puff for a moment in the recording (the bat meeting the ball, the stumps being hit). */
+  fxPuff(kind, p) {
+    if (kind === 'contact') this.dust.burst(p, { count: 4, spread: 0.6, up: 0.2, s0: 0.03, s1: 0.16, life: 0.3, alpha: 0.2, color: DUST.chalk });
+    else if (kind === 'stumps') this.dust.burst(p, { count: 6, spread: 0.7, up: 0.45, s0: 0.05, s1: 0.32, life: 0.75, alpha: 0.2, color: DUST.pitch });
   }
 
   // ------------------------------------------------------------------ models
@@ -138,14 +176,15 @@ export class MatchView {
     bowlerModel.showBall = true;
     for (const m of this.active) if (m !== bowlerModel) m.showBall = false;
     this.stadium.resetStumps();
-    this.trailHist = [];
+    this.trail.clear(); this.dust.clear(); this.bounces.reset();
     this.pitchMark.material.opacity = 0;
     this.bounceShown = false;
     this.shotView = null;
     this.deliverStart = null;
     this.releaseSeen = false;
-    this.recording = { frames: [], start: null, done: false, stumps: [], marks: {} };
+    this.recording = { frames: [], start: null, done: false, stumps: [], fx: [], marks: {} };
     this.stumpBy = null;      // { id, t, end }: who is breaking the wicket with the ball, from when
+    this.appeal = null;       // { t, denied }: the bowler and keeper appeal to the umpire (an LBW shout)
     for (const m of this.active) { m.setBatAim(null); m.setShuffle(null); }
     this.update(0);
   }
@@ -182,9 +221,12 @@ export class MatchView {
         const strength = ev.runout ? 0.8 : 1.2;
         this.stadium.breakStumps(ev.end, strength);
         this.recording?.stumps.push({ t: ev.t, end: ev.end, strength });   // replays break them at the same moment
+        this.puff('stumps', { x: 0, y: 0.03, z: ev.end === 'striker' ? PITCH.half : -PITCH.half }, ev.t);
         break;
       }
+      case 'contact': if (ev.p && !ev.edge) this.puff('contact', ev.p, ev.t); break;
       case 'breakStumps': this.stumpBy = { id: ev.by, t: ev.t, end: ev.end }; break;
+      case 'appeal': this.appeal = { t: ev.t ?? sim.t, denied: !!ev.denied }; break;
       default: break;
     }
     // key moments for the replay director
@@ -192,6 +234,12 @@ export class MatchView {
       const m = this.recording.marks;
       if (m[ev.type] == null) m[ev.type] = ev.t ?? sim.t;
     }
+  }
+
+  /** A puff now, kept for the replay. */
+  puff(kind, p, t) {
+    this.fxPuff(kind, p);
+    this.recording?.fx.push({ t: t ?? this.sim.t, kind, p: { x: p.x, y: p.y, z: p.z } });
   }
 
   strikerModel() {
@@ -265,6 +313,7 @@ export class MatchView {
     if (!sim) return;
     const t = sim.t;
     this.updateHolder();
+    this.lookAt = this.watchPoint();
     for (const [actor, v] of this.view) this.syncActor(actor, v, t, dt);
     this.syncBall(dt);
     // Aim marker for the human bowler
@@ -289,9 +338,21 @@ export class MatchView {
     for (const m of this.active) m.root.visible = on && !(this.hideUmpire && m.player?.id === 'ump1');
     this.ball.visible = on && this.ball.visible;
     this.ballShadow.visible = on && this.ballShadow.visible;
-    this.trail.visible = on && this.trail.visible;
+    this.trail.mesh.visible = on && this.trail.mesh.visible;
+    this.dust.points.visible = on && this.dust.points.visible;
     this.pitchMark.material.opacity = on ? this.pitchMark.material.opacity : 0;
   }
+
+  /** What the players watch (world space): the ball once it's bowled, the striker before that. */
+  watchPoint() {
+    const sim = this.sim, b = sim.ball;
+    const live = b?.p && b.state !== 'hand' && (sim.phase === 'flight' || sim.phase === 'inplay' || sim.phase === 'dead');
+    const p = live ? b.p : { x: 0.3, y: 1.0, z: PITCH.half - 1.2 };
+    return this.frame.localToWorld(_look.set(p.x, Math.max(0.1, p.y), p.z));
+  }
+
+  /** Is the bowler's and keeper's appeal on now (a turned-down shout lasts longer than one that's given)? */
+  appealing(t) { return this.appeal && t >= this.appeal.t && t - this.appeal.t < (this.appeal.denied ? 1.6 : 0.95); }
 
   /** A fielder with the ball has it in the hand (not floating beside them) until it's thrown. */
   updateHolder() {
@@ -354,6 +415,11 @@ export class MatchView {
         else if (this.stumpBy?.id === actor.id && t - this.stumpBy.t < 1.4) { clip = 'stump'; ct = t - this.stumpBy.t; yaw = this.stumpBy.end === 'striker' ? Math.PI : 0; }
         else { const fc = this.fieldClip(actor, t, v); clip = fc.clip; ct = fc.ct; if (fc.yaw != null) yaw = fc.yaw; }
         if (clip === 'celebrate') clip = 'celebrateBowler';
+        if (this.appealing(t) && ['deliver', 'follow', 'ready', 'celebrate'].includes(actor.action)) {
+          // turns round to the umpire behind him as he appeals
+          const u = Math.min(1, (t - this.appeal.t) / 0.35);
+          clip = 'appeal'; ct = t - this.appeal.t; yaw = (actor.yaw ?? 0) + 2.6 * u * u * (3 - 2 * u);
+        }
         break;
       }
       case 'keeper': {
@@ -367,6 +433,7 @@ export class MatchView {
         } else { const fc = this.fieldClip(actor, t, v); clip = fc.clip; ct = fc.ct; if (fc.yaw != null) yaw = fc.yaw; }
         if (sim.phase !== 'inplay' && sim.phase !== 'dead') yaw = Math.PI;
         if (actor.target && sim.phase === 'flight') { x = actor.x + (actor.target.x - actor.x) * Math.min(1, (t - (sim.tBallAtBatter ?? t) + 0.4) * 2); }
+        if (this.appealing(t) && ['crouch', 'collect', 'ready', 'celebrate'].includes(actor.action)) { clip = 'appeal'; ct = t - this.appeal.t; yaw = Math.PI; }
         break;
       }
       case 'fielder': {
@@ -384,6 +451,7 @@ export class MatchView {
       case 'legUmpire': clip = 'umpire'; ct = t; yaw = Math.PI / 2; break;
     }
     if (v.kind === 'umpire') m.root.visible = !this.hideUmpire;
+    m.setLook(WATCH_CLIPS.has(clip) && v.kind !== 'striker' && this.lookAt ? this.lookAt : null);
     m.setPosition(x, z, yaw);
     m.play(clip, ct, Math.max(dt, 0.001), blend);
   }
@@ -437,28 +505,20 @@ export class MatchView {
     const bowlerModel = this.view.get(sim.bowler)?.model;
     if (bowlerModel) bowlerModel.showBall = b.state === 'hand' || this.holderModel === bowlerModel;
     if (!inHand && b.p) {
-      this.ball.position.set(b.p.x, Math.max(0.05, b.p.y), b.p.z);
+      this.ball.position.set(b.p.x, Math.max(BALL_R, b.p.y), b.p.z);
+      this.sizeBall();
       this.spinBall(b, dt);
-      this.ballShadow.visible = true;
-      this.ballShadow.position.set(b.p.x, 0.018, b.p.z);
-      const h = Math.max(0, b.p.y);
-      const s = 1 + h * 0.15;
-      this.ballShadow.scale.set(s, 1, s);
-      this.ballShadow.material.opacity = Math.max(0.08, 0.38 - h * 0.03);
-    } else this.ballShadow.visible = false;
+      this.placeBallShadow(b.p);
+      const bounce = this.bounces.feed(b.p, sim.t);
+      if (bounce) this.bounceDust(bounce);
+    } else { this.ballShadow.visible = false; this.bounces.reset(); }
 
-    // Trail while the ball is flying
+    // A streak behind a fast ball while it's flying
     const flying = b.state === 'delivery' || b.state === 'batted' || b.state === 'thrown';
-    if (flying && b.p) this.trailHist.push([b.p.x, b.p.y, b.p.z]);
-    if (this.trailHist.length > this.trailN) this.trailHist.shift();
-    if (!flying && this.trailHist.length) this.trailHist.shift();
-    const n = this.trailHist.length;
-    for (let i = 0; i < this.trailN; i++) {
-      const p = this.trailHist[Math.max(0, Math.min(n - 1, i - (this.trailN - n)))] || [0, -10, 0];
-      this.trailPts.set(p, i * 3);
-    }
-    this.trail.geometry.attributes.position.needsUpdate = true;
-    this.trail.visible = n > 1;
+    if (flying && b.p && !inHand) this.trail.push(b.p, sim.t, b.v ? Math.hypot(b.v.x, b.v.y, b.v.z) : null);
+    else this.trail.fade();
+    this.trail.update(this.cameraLocal());
+    this.dust.update(dt);
 
     // Pitch marker
     if (sim.plan?.bounce && !this.bounceShown && sim.tRelease != null && sim.t - sim.tRelease >= sim.plan.bounce.t) {
@@ -466,6 +526,16 @@ export class MatchView {
       this.pitchMark.position.set(sim.plan.bounce.x, 0.02, sim.plan.bounce.z);
       this.pitchMark.material.opacity = 0.9;
     } else this.pitchMark.material.opacity = Math.max(0, this.pitchMark.material.opacity - dt * 0.25);
+  }
+
+  /** The ball's shadow on the ground under it: softer and fainter the higher it is. */
+  placeBallShadow(p) {
+    this.ballShadow.visible = true;
+    this.ballShadow.position.set(p.x, 0.018, p.z);
+    const h = Math.max(0, p.y);
+    const s = 1 + h * 0.18;
+    this.ballShadow.scale.set(s, 1, s);
+    this.ballShadow.material.opacity = Math.max(0.06, 0.36 - h * 0.035);
   }
 
   /**
@@ -523,7 +593,7 @@ export class MatchView {
     let segs = segments?.length ? segments : [{ from: Math.max(first, last - fromEnd - 1.2), to: last, speed }];
     segs = segs.map(s => ({ ...s, from: Math.max(first, Math.min(last, s.from)), to: Math.max(first, Math.min(last, s.to)) })).filter(s => s.to > s.from + 0.05);
     if (!segs.length) return 0;
-    this.replay = { frames: this.recording.frames, segs, i: 0, t: segs[0].from, events: this.recording.stumps || [] };
+    this.replay = { frames: this.recording.frames, segs, i: 0, t: segs[0].from, events: this.recording.stumps || [], fx: this.recording.fx || [] };
     this.enterSegment();
     return segs.reduce((d, s) => d + (s.to - s.from) / s.speed, 0);
   }
@@ -536,7 +606,8 @@ export class MatchView {
     r.events.forEach((e, k) => { if (e.t <= seg.from) { this.stadium.breakStumps(e.end, e.strength); r.applied.add(k); } });
     if (r.applied.size) this.stadium.settleStumps();
     this.stadium.stumpTimeScale = seg.speed;   // bails fly in slow motion too
-    this.trailHist = [];
+    r.fxDone = new Set(r.fx.map((e, k) => (e.t <= seg.from ? k : -1)).filter(k => k >= 0));
+    this.trail.clear(); this.dust.clear(); this.bounces.reset();
   }
 
   /** Leave the stumps as the ball left them. */
@@ -562,6 +633,8 @@ export class MatchView {
       else r.t = seg.to;
     }
     r.events.forEach((e, k) => { if (!r.applied.has(k) && e.t <= r.t) { this.stadium.breakStumps(e.end, e.strength); r.applied.add(k); } });
+    r.fx.forEach((e, k) => { if (!r.fxDone.has(k) && e.t <= r.t) { this.fxPuff(e.kind, e.p); r.fxDone.add(k); } });
+    this.dust.update(dt * seg.speed);
     const f = r.frames;
     let i = 0;
     while (i < f.length - 1 && f[i + 1].t <= r.t) i++;
@@ -573,14 +646,17 @@ export class MatchView {
       a.m.ball.visible = a.ball;
     }
     if (fr.ball) {
+      const p = { x: fr.ball[0], y: fr.ball[1], z: fr.ball[2] };
       this.ball.visible = true;
-      this.ball.position.set(...fr.ball);
+      this.ball.position.set(p.x, p.y, p.z);
+      this.sizeBall();
       if (fr.q) this.ball.quaternion.fromArray(fr.q);
-      this.ballShadow.visible = true;
-      this.ballShadow.position.set(fr.ball[0], 0.018, fr.ball[2]);
-      this.trailHist.push(fr.ball.slice());
-      if (this.trailHist.length > this.trailN) this.trailHist.shift();
-    } else { this.ball.visible = false; this.ballShadow.visible = false; }
+      this.placeBallShadow(p);
+      this.trail.push(p, fr.t);
+      const bounce = this.bounces.feed(p, fr.t);
+      if (bounce) this.bounceDust(bounce);
+    } else { this.ball.visible = false; this.ballShadow.visible = false; this.trail.fade(); }
+    this.trail.update(this.cameraLocal());
     this.replayBall = fr.ball ? { x: fr.ball[0], y: fr.ball[1], z: fr.ball[2] } : null;
   }
 

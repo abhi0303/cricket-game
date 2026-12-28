@@ -591,6 +591,13 @@ const CLIPS = {
     p.root = [0, j * 0.18, 0];
     p.thighL = [-20 * j, 0, 5]; p.thighR = [-20 * j, 0, -5]; p.shinL = [35 * j, 0, 0]; p.shinR = [35 * j, 0, 0];
   }),
+  // an appeal to the umpire (bowler, keeper): arms flung up, leaning in, head up; lowered again by the end
+  appeal: keyed(1.6, [
+    [0, { armL: [-60, 0, 20], armR: [-70, 0, -20], foreL: [-40, 0, 0], foreR: [-40, 0, 0] }],
+    [0.18, { armL: [-150, 0, 30], armR: [-163, 0, -20], foreL: [-22, 0, 0], foreR: [-10, 0, 0], torso: [-6, 0, 0], head: [-22, 0, 0], thighL: [-18, 0, 10], shinL: [24, 0, 0], thighR: [-8, 0, -10], shinR: [12, 0, 0], root: [0, -0.04, 0] }],
+    [0.95, { armL: [-140, 0, 34], armR: [-170, 0, -16], foreL: [-30, 0, 0], foreR: [-6, 0, 0], torso: [-2, 0, 0], head: [-18, 0, 0], thighL: [-14, 0, 10], shinL: [18, 0, 0], thighR: [-6, 0, -10], shinR: [10, 0, 0], root: [0, -0.03, 0] }],
+    [1.6, { armL: [-25, 0, 14], armR: [-35, 0, -14], foreL: [-45, 0, 0], foreR: [-45, 0, 0], torso: [8, 0, 0], head: [-4, 0, 0] }],
+  ]),
   dejected: proc(2, (t, p) => { p.head = [30, 0, 0]; p.torso = [10, 0, 0]; p.armL = [-20, 0, 30]; p.armR = [-20, 0, -30]; p.foreL = [-120, 0, 0]; p.foreR = [-120, 0, 0]; }),
   // Umpire
   umpire: proc(4, (t, p) => {

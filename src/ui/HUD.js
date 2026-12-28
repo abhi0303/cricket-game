@@ -19,8 +19,14 @@ const HUD_COMMON = `
 
 const HINT_TITLE = { batting: 'Batting', bowling: 'Bowling', fielding: 'Fielding', between: 'Between balls' };
 // Top left: only the pause button (the match details live in the score strip at the bottom).
-const HUD_TOP_LEFT = `<div class="hud-tl"><button class="hud-btn" data-hud="pause" aria-label="Pause">❚❚</button></div>`;
+const HUD_TOP_LEFT = `<div class="hud-tl"><button class="hud-btn" data-hud="pause" aria-label="Pause" title="Pause"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="4" width="3.4" height="12" rx="1.2"/><rect x="11.6" y="4" width="3.4" height="12" rx="1.2"/></svg></button></div>`;
 const speedChip = r => (r?.speedKph ? `<span class="tv-speed" title="Last ball">${r.speedKph}<small> km/h</small></span>` : '');
+/** A ball of the over as a chip: wicket red, four and six in yellows, extras outlined, runs light, a dot a dot. */
+export const ballChip = b => {
+  const dot = b.label === '0' || b.label === '•';
+  const cls = b.wicket ? 'w' : b.boundary === 6 ? 's' : b.boundary === 4 ? 'f' : b.extra || (!b.runs && !dot) ? 'x' : b.runs ? 'r' : 'd';
+  return `<span class="tv-ball ${cls}">${dot ? '•' : esc(b.label)}</span>`;
+};
 
 export class HUD {
   /** nets: the net-practice layout (bowler card and session stats instead of field chart and scorecard). */
@@ -49,7 +55,9 @@ export class HUD {
       return;
     }
     // Layout: the pause button top-left; the field chart (just the circle) with the controls under it top-right;
-    // a broadcast-style score strip along the bottom with everything else (the day's overs, the last ball's speed).
+    // a broadcast-style score strip along the bottom with everything else. The strip: the batting side (emblem,
+    // name, score, overs and the state of play) on the left, the two batters and this over in the middle, the
+    // bowler's figures (O-M-R-W) and the last ball's speed on the right.
     root.innerHTML = `${HUD_TOP_LEFT}
       <div class="hud-right">
         <div class="fieldmap"><canvas aria-label="Field placings"></canvas></div>
@@ -58,18 +66,24 @@ export class HUD {
       <div class="auto-badge hidden"><b>AUTO-PLAY</b> <span>The AI is playing for you · pause to take control</span></div>
       <div class="drs hidden"><div class="drs-head"></div><div class="drs-sub"></div><div class="drs-rows"></div><div class="drs-final"></div></div>
       <div class="tvbar">
-        <div class="tv-emb tv-bat"><img alt=""></div>
-        <div class="tv-team">
-          <div class="tv-r1"><span class="tv-short"></span><span class="tv-score"></span><span class="tv-ov"></span></div>
-          <div class="tv-r2 tv-status"></div>
+        <div class="sb-team">
+          <div class="tv-emb tv-bat"><img alt=""></div>
+          <div class="sb-tinfo">
+            <div class="sb-score"><span class="tv-short"></span><span class="tv-score"></span><span class="tv-ov"></span></div>
+            <div class="sb-status tv-status"></div>
+          </div>
         </div>
-        <div class="tv-col">
-          <div class="tv-r1 tv-player tv-striker"></div>
-          <div class="tv-r2 tv-thisover"></div>
+        <div class="sb-bat">
+          <div class="tv-player tv-striker"></div>
+          <div class="tv-player tv-non"></div>
         </div>
-        <div class="tv-col">
-          <div class="tv-r1 tv-player tv-non"></div>
-          <div class="tv-r2 tv-bowler"></div>
+        <div class="sb-over">
+          <div class="sb-lab">This over</div>
+          <div class="tv-thisover"></div>
+        </div>
+        <div class="sb-bowl">
+          <div class="tv-bowler"></div>
+          <div class="sb-bsub tv-bowlsub"></div>
         </div>
         <div class="tv-emb tv-bowl"><img alt=""></div>
       </div>`;
@@ -103,7 +117,7 @@ export class HUD {
     const sit = engine.situation();
     const upper = t => esc(String(t).toUpperCase());
     this.set('.tv-short', esc(bat.short));
-    this.set('.tv-score', `${inn.runs}-${inn.wickets}`);
+    this.set('.tv-score', `${inn.runs}<i>-</i>${inn.wickets}`);
     let status;
     if (engine.isTest) {
       // Test: overs without a limit; the run rate, lead/trail or target, the day and the overs left in it.
@@ -120,20 +134,22 @@ export class HUD {
       if (inn.freeHit) status = `<b class="tv-fh">FREE HIT</b> ${status}`;
     }
     this.set('.tv-status', `<span class="tv-st">${status}</span>`);
-    const bline = (id, star) => {
+    const bline = id => {
       if (!id) return '';
       const p = engine.player(id), s = inn.batters[id];
-      return `<span class="tv-nm">${star ? '<i class="tv-on">▸</i>' : ''}${upper(p.name.split(' ').slice(-1)[0])}</span><span class="tv-rn">${s.runs}</span><span class="tv-bl">${s.balls}</span>`;
+      return `<i class="tv-on" aria-hidden="true"></i><span class="tv-nm">${upper(p.name.split(' ').slice(-1)[0])}</span><span class="tv-rn">${s.runs}</span><span class="tv-bl">${s.balls}</span>`;
     };
-    this.set('.tv-striker', bline(inn.striker, true));
-    this.set('.tv-non', bline(inn.nonStriker, false));
-    const chips = inn.thisOver.map(b => `<span class="tv-ball ${b.wicket ? 'w' : b.boundary === 6 ? 's' : b.boundary === 4 ? 'f' : b.extra ? 'x' : b.runs ? 'r' : 'd'}">${b.label === '0' || b.label === '•' ? '•' : esc(b.label)}</span>`).join('');
-    this.set('.tv-thisover', `<span class="tv-lab">THIS OVER</span>${chips}${speedChip(lastBall)}`);
+    this.set('.tv-striker', bline(inn.striker));
+    this.set('.tv-non', bline(inn.nonStriker));
+    this.set('.tv-thisover', inn.thisOver.length ? inn.thisOver.map(ballChip).join('') : '<span class="tv-new">New over</span>');
     const bw = engine.bowler || (inn.lastOverBowler && engine.player(inn.lastOverBowler));
     if (bw) {
       const s = inn.bowlers[bw.id] || { balls: 0, maidens: 0, runs: 0, wickets: 0 };
-      this.set('.tv-bowler', `<span class="tv-nm">${upper(bw.name.split(' ').slice(-1)[0])}</span><span class="tv-fig">${s.wickets}-${s.runs}</span><span class="tv-bl">${oversString(s.balls)}</span>`);
+      // O-M-R-W, with the wickets picked out
+      this.set('.tv-bowler', `<span class="tv-nm">${upper(bw.name.split(' ').slice(-1)[0])}</span><span class="tv-fig">${oversString(s.balls)}-${s.maidens}-${s.runs}-<b>${s.wickets}</b></span>`);
     }
+    const type = bw && BOWLING_TYPES[bw.bowlingType]?.label;
+    this.set('.tv-bowlsub', `<span class="tv-bteam">${esc(engine.bowlingTeam.short)}${type ? ` · ${esc(type)}` : ''}</span>${speedChip(lastBall)}`);
   }
 
   /** Field chart (see FieldMap): the field, the batter's aim while a shot is lined up, and the ball's track once hit. */
@@ -295,14 +311,14 @@ export function matchSummaryHTML(engine) {
   };
   const bw = engine.bowler || (inn.lastOverBowler && engine.player(inn.lastOverBowler));
   const bs = bw && (inn.bowlers[bw.id] || { balls: 0, maidens: 0, runs: 0, wickets: 0 });
-  const chips = inn.thisOver.map(b => `<span class="tv-ball ${b.wicket ? 'w' : b.boundary === 6 ? 's' : b.boundary === 4 ? 'f' : b.extra ? 'x' : b.runs ? 'r' : 'd'}">${b.label === '0' || b.label === '•' ? '•' : esc(b.label)}</span>`).join('');
+  const chips = inn.thisOver.map(ballChip).join('');
   const last = inn.fallOfWickets[inn.fallOfWickets.length - 1];
   return `<div class="pause-info" style="--c1:${bat.primary}">
     <div class="ps-head"><img src="${emblemDataURL(bat, 64)}" alt=""><div><b>${esc(bat.name)}</b><span>${esc(status)}</span></div>
       <div class="ps-score"><b>${inn.runs}/${inn.wickets}</b><span>${s.overs} ov</span></div></div>
     <div class="ps-sec"><div class="ps-lab">At the crease</div>${batter(inn.striker)}${batter(inn.nonStriker)}
       <div class="ps-note">Partnership ${inn.partnership.runs} (${inn.partnership.balls})${last ? ` · last wicket ${esc(engine.player(last.batter)?.name || '')} at ${last.runs}` : ''}</div></div>
-    ${bw ? `<div class="ps-sec"><div class="ps-lab">Bowling · ${esc(bowl.short)}</div><div class="ps-row"><span>${esc(bw.name)}</span><b>${bs.wickets}-${bs.runs}</b><small>(${oversString(bs.balls)})</small></div></div>` : ''}
+    ${bw ? `<div class="ps-sec"><div class="ps-lab">Bowling · ${esc(bowl.short)}</div><div class="ps-row"><span>${esc(bw.name)}</span><b>${oversString(bs.balls)}-${bs.maidens}-${bs.runs}-${bs.wickets}</b><small>O-M-R-W</small></div></div>` : ''}
     <div class="ps-sec"><div class="ps-lab">This over</div><div class="ps-over">${chips || '<span class="muted">New over</span>'}</div></div>
     ${engine.reviewsLeft ? `<div class="ps-sec"><div class="ps-lab">DRS reviews left</div><div class="ps-drs">${esc(bat.short)} <i>${dots(engine.reviewsLeft('bat'))}</i> · ${esc(bowl.short)} <i>${dots(engine.reviewsLeft('bowl'))}</i></div></div>` : ''}
   </div>`;

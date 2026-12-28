@@ -16,45 +16,6 @@ function tex(c, { repeat = null, srgb = true, aniso = 8 } = {}) {
   return t;
 }
 
-/** Outfield: mowing stripes, 30-yard circle, subtle noise. Covers a square of `size` metres. */
-export function outfieldTexture({ size = 150, palette }) {
-  const N = 1024;
-  const c = canvas(N, N);
-  const g = c.getContext('2d');
-  const px = m => ((m + size / 2) / size) * N;
-  const [a, b] = palette;
-  // Stripes across the ground (parallel to the pitch)
-  const stripe = 6.2;
-  for (let x = -size / 2, i = 0; x < size / 2; x += stripe, i++) {
-    g.fillStyle = i % 2 ? a : b;
-    g.fillRect(px(x), 0, (stripe / size) * N + 1, N);
-  }
-  // Light checker across for a "cross-mown" look
-  g.globalAlpha = 0.06;
-  for (let z = -size / 2, i = 0; z < size / 2; z += stripe * 2, i++) {
-    if (i % 2) { g.fillStyle = '#ffffff'; g.fillRect(0, px(z), N, (stripe * 2 / size) * N); }
-  }
-  g.globalAlpha = 1;
-  // Speckle noise
-  const img = g.getImageData(0, 0, N, N);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const n = (Math.random() - 0.5) * 14;
-    d[i] += n; d[i + 1] += n * 1.2; d[i + 2] += n * 0.6;
-  }
-  g.putImageData(img, 0, 0);
-  // Worn square around the pitch
-  g.fillStyle = 'rgba(150,140,90,0.18)';
-  g.fillRect(px(-4), px(-14), (8 / size) * N, (28 / size) * N);
-  // 30-yard (inner) circle: dashed white
-  g.strokeStyle = 'rgba(255,255,255,0.75)';
-  g.lineWidth = 2.2;
-  g.setLineDash([9, 9]);
-  g.beginPath(); g.arc(N / 2, N / 2, (27.5 / size) * N, 0, Math.PI * 2); g.stroke();
-  g.setLineDash([]);
-  return tex(c);
-}
-
 /**
  * Pitch strip, 3.66 m wide by 24 m long: the prepared surface from assets/textures/pitch.jpg (made by
  * scripts/pitch-texture.html: dry khaki soil with a crack network, thin straw grass greener at the edges, worn
@@ -80,7 +41,8 @@ function paintCreases(g, W, H) {
   }
 }
 
-export function pitchTexture({ base = '#cdbb8e' } = {}) {
+/** The pitch photo texture; creases: false leaves the creases off (the pitch shader draws them). */
+export function pitchTexture({ base = '#cdbb8e', creases = true } = {}) {
   const { W, H } = PITCH_IMG;
   const c = canvas(W, H);
   const g = c.getContext('2d');
@@ -89,10 +51,10 @@ export function pitchTexture({ base = '#cdbb8e' } = {}) {
   grad.addColorStop(0, 'rgba(140,150,92,0.6)'); grad.addColorStop(0.16, 'rgba(140,150,92,0)');
   grad.addColorStop(0.84, 'rgba(140,150,92,0)'); grad.addColorStop(1, 'rgba(140,150,92,0.6)');
   g.fillStyle = grad; g.fillRect(0, 0, W, H);
-  paintCreases(g, W, H);
+  if (creases) paintCreases(g, W, H);
   const t = tex(c, { aniso: 16 });
   const img = new Image();
-  img.onload = () => { g.drawImage(img, 0, 0, W, H); paintCreases(g, W, H); t.needsUpdate = true; };
+  img.onload = () => { g.drawImage(img, 0, 0, W, H); if (creases) paintCreases(g, W, H); t.needsUpdate = true; };
   img.src = PITCH_IMG.colour;
   return t;
 }
@@ -207,4 +169,60 @@ export function chestTexture(short, color) {
   const t = tex(c, { aniso: 4 });
   chestCache.set(key, t);
   return t;
+}
+
+/**
+ * The sky dome's picture (equirectangular: the top row is straight up, the middle row the horizon): the gradient from
+ * `top` to `horizon`, and soft clouds made of many overlapping round puffs, brighter on top and shaded underneath,
+ * mostly between 12° and 40° up where they show over the stands. clouds = { lit, shade, alpha } (CSS colours, 0..1).
+ * Seeded, so every stadium and time of day has the same sky. Repaints into `c` when given (a time-of-day change).
+ */
+export function skyTexture({ top, horizon, clouds }, c = null) {
+  const W = 2048, H = 1024;
+  c = c || canvas(W, H);
+  const g = c.getContext('2d');
+  const tc = new THREE.Color(top), hc = new THREE.Color(horizon), tmp = new THREE.Color();
+  const grd = g.createLinearGradient(0, 0, 0, H);
+  for (let i = 0; i <= 16; i++) {
+    const r = i / 16, elev = (0.5 - r) * Math.PI, y = Math.sin(elev);
+    tmp.copy(hc).lerp(tc, Math.pow(Math.max(0, y), 0.55));
+    if (y < 0) tmp.copy(hc).multiplyScalar(0.85);
+    grd.addColorStop(r, `#${tmp.getHexString(THREE.SRGBColorSpace)}`);
+  }
+  g.fillStyle = grd;
+  g.fillRect(0, 0, W, H);
+  if (clouds && clouds.alpha > 0) {
+    let s = 20240611;
+    const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const rowFor = deg => (0.5 - deg / 180) * H;
+    const puff = (x, y, r, col, a) => {
+      for (const dx of [0, -W, W]) {                     // wrap round
+        if (x + dx + r < 0 || x + dx - r > W) continue;
+        const rg = g.createRadialGradient(x + dx, y, 0, x + dx, y, r);
+        rg.addColorStop(0, `rgba(${col},${a})`); rg.addColorStop(0.55, `rgba(${col},${a * 0.6})`); rg.addColorStop(1, `rgba(${col},0)`);
+        g.fillStyle = rg;
+        g.beginPath(); g.ellipse(x + dx, y, r, r * 0.62, 0, 0, Math.PI * 2); g.fill();
+      }
+    };
+    const toRGB = css => { const k = new THREE.Color(css); return [k.r, k.g, k.b].map(v => Math.round(THREE.MathUtils.clamp(v, 0, 1) ** (1 / 2.2) * 255)).join(','); };
+    const lit = toRGB(clouds.lit), shade = toRGB(clouds.shade);
+    // cumulus: a flat, shaded base and a billowing, lit top
+    for (let n = 0; n < 16; n++) {
+      const cx = rnd() * W, elev = 12 + Math.pow(rnd(), 1.4) * 26, cy = rowFor(elev);
+      const size = (60 + rnd() * 90) * (1.15 - elev / 60);
+      const parts = 10 + Math.floor(rnd() * 10);
+      for (let i = 0; i < parts; i++) {
+        const ox = (rnd() - 0.5) * size * 2.4, oy = -Math.abs(rnd() - 0.3) * size * 0.75;
+        const r = size * (0.35 + rnd() * 0.45) * (1 - Math.abs(ox) / (size * 2.6));
+        puff(cx + ox, cy + oy + size * 0.18, r * 1.05, shade, 0.5 * clouds.alpha);   // underside
+        puff(cx + ox, cy + oy - r * 0.18, r, lit, 0.55 * clouds.alpha);              // top
+      }
+    }
+    // thin high streaks
+    for (let n = 0; n < 10; n++) {
+      const cx = rnd() * W, cy = rowFor(30 + rnd() * 35), len = 120 + rnd() * 260;
+      for (let i = 0; i < 9; i++) puff(cx + (i / 8 - 0.5) * len, cy + (rnd() - 0.5) * 8, 26 + rnd() * 30, lit, 0.16 * clouds.alpha);
+    }
+  }
+  return c;
 }

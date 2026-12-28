@@ -6,24 +6,26 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { GeoBuilder, lambert } from './GeoBuilder.js';
-import { outfieldTexture, pitchTexture, pitchBumpTexture, ScoreboardTexture, glowTexture } from './Textures.js';
+import { pitchTexture, pitchBumpTexture, ScoreboardTexture, glowTexture, skyTexture } from './Textures.js';
+import { outfieldMaterial, pitchMaterial, pitchGeometry } from './GroundShader.js';
 import { buildScenery } from './Environment.js';
-import { PITCH } from '../game/BallPhysics.js';
+import { PITCH, BOUNDARY_RADIUS } from '../game/BallPhysics.js';
 import { NetArea } from './NetArea.js';
 
 // Two settings for the same stadium: the grass's mowing colours and what lies beyond the stands.
 export const STADIUMS = {
-  harbour: { label: 'Harbour Oval (city)', grass: ['#4c9a3b', '#58a845'], scenery: 'city' },
-  highland: { label: 'Highland Park (hills)', grass: ['#4a8c35', '#56a041'], scenery: 'hills' },
+  harbour: { label: 'Harbour Oval (city)', grass: ['#4a8236', '#578f3f'], scenery: 'city' },
+  highland: { label: 'Highland Park (hills)', grass: ['#4b7f33', '#588c3b'], scenery: 'hills' },
 };
 
 export const TIMES = {
-  day: { label: 'Day', sky: ['#2f7fd8', '#cde9f8'], sun: { elev: 52, azim: 35, color: '#fff4e0', intensity: 2.6 }, hemi: ['#d6ecff', '#56743e', 1.05], fog: '#cde9f8', lights: 0, exposure: 1.0 },
-  evening: { label: 'Evening', sky: ['#24427f', '#f4a261'], sun: { elev: 13, azim: 72, color: '#ffbc7a', intensity: 2.2 }, hemi: ['#9db6e6', '#3d4a2c', 0.75], fog: '#e9a46e', lights: 0.6, exposure: 1.0 },
-  night: { label: 'Night', sky: ['#040814', '#16213d'], sun: { elev: 66, azim: 15, color: '#f2f6ff', intensity: 2.4 }, hemi: ['#6d7fa8', '#1e2c20', 0.55], fog: '#121a2f', lights: 1, exposure: 1.05 },
+  day: { label: 'Day', sky: ['#2f7fd8', '#cde9f8'], clouds: { lit: '#ffffff', shade: '#b9c6d6', alpha: 0.95 }, sun: { elev: 52, azim: 35, color: '#fff4e0', intensity: 2.6 }, hemi: ['#d6ecff', '#56743e', 1.05], fog: '#cde9f8', lights: 0, exposure: 1.0 },
+  evening: { label: 'Evening', sky: ['#24427f', '#f4a261'], clouds: { lit: '#ffd2a8', shade: '#8a6f86', alpha: 0.9 }, sun: { elev: 13, azim: 72, color: '#ffbc7a', intensity: 2.2 }, hemi: ['#9db6e6', '#3d4a2c', 0.75], fog: '#e9a46e', lights: 0.6, exposure: 1.0 },
+  night: { label: 'Night', sky: ['#040814', '#16213d'], clouds: { lit: '#2c3654', shade: '#141b30', alpha: 0.45 }, sun: { elev: 66, azim: 15, color: '#f2f6ff', intensity: 2.4 }, hemi: ['#6d7fa8', '#1e2c20', 0.55], fog: '#121a2f', lights: 1, exposure: 1.05 },
 };
 
 const DEG = Math.PI / 180;
+const _sunDir = new THREE.Vector3(), _right = new THREE.Vector3(), _up = new THREE.Vector3(), _lup = new THREE.Vector3(), _p = new THREE.Vector3();
 const MODEL = { glb: 'assets/models/stadium/stadium.glb', meta: 'assets/models/stadium/stadium.json' };
 // Seating on the model's stands: rows from the front of the bowl, a seat every SEAT_GAP metres along each row.
 // The first `seats` rows get modelled seats; the rows above, up to the top of the model's seating, are drawn as rows
@@ -226,18 +228,21 @@ export class StadiumScene {
     if (sh) {
       const size = this.quality === 'high' ? 2048 : 1024;
       this.sun.shadow.mapSize.set(size, size);
+      // the whole ground until fitShadows() narrows it to what the camera is looking at
       const c = this.sun.shadow.camera;
       c.left = -72; c.right = 72; c.top = 72; c.bottom = -72; c.near = 10; c.far = 400;
-      this.sun.shadow.bias = -0.0006;
+      this.sun.shadow.bias = -0.0005;
       this.sun.shadow.normalBias = 0.04;
     }
+    this.shadowFit = { h: 72, x: 0, z: 0 };
     this.root.add(this.hemi, this.sun, this.sun.target);
 
-    // Sky dome with a vertex-colour gradient
-    const g = new THREE.SphereGeometry(900, 24, 12);
-    const col = new Float32Array(g.attributes.position.count * 3);
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    this.skyMesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
+    // Sky dome: the gradient and soft clouds, painted for the time of day (Textures.skyTexture)
+    this.skyCanvas = skyTexture({ top: '#2f7fd8', horizon: '#cde9f8', clouds: null });
+    this.skyTex = new THREE.CanvasTexture(this.skyCanvas);
+    this.skyTex.colorSpace = THREE.SRGBColorSpace;
+    this.skyTex.anisotropy = 4;
+    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(900, 48, 24), new THREE.MeshBasicMaterial({ map: this.skyTex, side: THREE.BackSide, fog: false, depthWrite: false }));
     this.skyMesh.renderOrder = -10;
     this.root.add(this.skyMesh);
 
@@ -260,18 +265,8 @@ export class StadiumScene {
     const T = TIMES[id] || TIMES.day;
     this.timeId = TIMES[id] ? id : 'day';
     this.T = T;
-    const top = new THREE.Color(T.sky[0]), hor = new THREE.Color(T.sky[1]);
-    const g = this.skyMesh.geometry;
-    const p = g.attributes.position, c = g.attributes.color;
-    const tmp = new THREE.Color();
-    for (let i = 0; i < p.count; i++) {
-      const y = p.getY(i) / 900;
-      const k = Math.pow(Math.max(0, y), 0.55);
-      tmp.copy(hor).lerp(top, k);
-      if (y < 0) tmp.copy(hor).multiplyScalar(0.85);
-      c.setXYZ(i, tmp.r, tmp.g, tmp.b);
-    }
-    c.needsUpdate = true;
+    skyTexture({ top: T.sky[0], horizon: T.sky[1], clouds: T.clouds }, this.skyCanvas);
+    this.skyTex.needsUpdate = true;
     this.scene.fog = new THREE.Fog(T.fog, 260, 950);
     this.scene.background = new THREE.Color(T.sky[1]);
     this.hemi.color.set(T.hemi[0]); this.hemi.groundColor.set(T.hemi[1]); this.hemi.intensity = T.hemi[2];
@@ -299,31 +294,31 @@ export class StadiumScene {
 
   // ------------------------------------------------------------------ ground
   buildGround() {
-    const tex = outfieldTexture({ size: 150, palette: this.S.grass });
+    // drawn in the shader from world position (GroundShader.js): stripes, tone, wear and the 30-yard circle
     const geo = new THREE.CircleGeometry(75, 96);
     geo.rotateX(-Math.PI / 2);
-    const uv = geo.attributes.uv, pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + 75) / 150, 1 - (pos.getZ(i) + 75) / 150);
-    const ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: tex }));
+    const ground = new THREE.Mesh(geo, outfieldMaterial(this.S.grass, this.quality));
     ground.receiveShadow = true;
     ground.name = 'outfield';
     this.root.add(ground);
+    // the boundary rope, just inside the advertising boards at the boundary (63 m)
+    const rope = new THREE.Mesh(new THREE.TorusGeometry(BOUNDARY_RADIUS - 0.45, 0.075, 6, 360).rotateX(Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: '#f2f0ea', roughness: 0.75, metalness: 0 }));
+    rope.position.y = 0.07;
+    rope.name = 'boundaryRope';
+    this.root.add(rope);
   }
-
   buildPitch() {
-    const geo = new THREE.PlaneGeometry(3.66, 24);
-    geo.rotateX(-Math.PI / 2);
-    const pitch = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: pitchTexture(), bumpMap: pitchBumpTexture(), bumpScale: 1.2 }));
+    // the strip, a little wider and longer than its texture so its edges fade into the grass (the square and the
+    // grass round it come from the same shader as the outfield); creases are drawn in the shader, always crisp
+    const mat = pitchMaterial(this.S.grass, { map: pitchTexture({ creases: false }), bumpMap: pitchBumpTexture(), quality: this.quality });
+    const pitch = new THREE.Mesh(pitchGeometry(), mat);
     pitch.position.y = 0.012;
     pitch.receiveShadow = true;
     pitch.name = 'pitch';
     this.root.add(pitch);
-    // Mown square around the pitch
-    const sq = new THREE.Mesh(new THREE.PlaneGeometry(10, 26).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: this.S.grass[1], transparent: true, opacity: 0.55 }));
-    sq.position.y = 0.006;
-    sq.receiveShadow = true;
-    this.root.add(sq);
   }
+
 
   buildStumps() {
     this.stumpSets = {};
@@ -464,12 +459,50 @@ export class StadiumScene {
 
   cheer(amount = 1) { this.cheerTarget = Math.max(this.cheerTarget, amount); }
 
+  /**
+   * Keep the sun's shadow map on what the camera is looking at: a square round the point it is aimed at, sized by
+   * how much of the ground the view takes in (from about 16 m across each way for the TV camera's long lens to the
+   * whole ground for wide shots), so the players near the camera get sharp shadows. The square moves in whole
+   * shadow-map texels and changes size in small steps, so shadows don't shimmer. Players outside it keep the soft
+   * contact shadow under their feet. target: where the camera is aimed (world).
+   */
+  fitShadows(camera, target) {
+    const sun = this.sun;
+    if (!sun?.castShadow || !camera) return;
+    const F = this.shadowFit, cam = camera.position;
+    const fx = target ? target.x : cam.x, fz = target ? target.z : cam.z;
+    const dist = Math.hypot(cam.x - fx, cam.y, cam.z - fz);
+    const want = Math.max(16, Math.min(72, dist * Math.tan((camera.fov * DEG) / 2) * Math.max(1, camera.aspect) * 2.6));
+    F.h += (want - F.h) * 0.15;
+    const h = Math.min(72, Math.ceil(F.h));                        // whole metres
+    const size = sun.shadow.mapSize.x, texel = (2 * h) / size;
+    // the light's axes: snap the centre to the texel grid in the light's view
+    const d = _sunDir.copy(sun.position).sub(sun.target.position).normalize();
+    const right = _right.crossVectors(_up.set(0, 1, 0), d).normalize(), up = _lup.crossVectors(d, right);
+    const p = _p.set(fx, 0, fz);
+    const a = Math.round(p.dot(right) / texel) * texel, b = Math.round(p.dot(up) / texel) * texel, c = p.dot(d);
+    p.copy(right).multiplyScalar(a).addScaledVector(up, b).addScaledVector(d, c);
+    const reach = 150;
+    sun.target.position.copy(p);
+    sun.position.copy(p).addScaledVector(d, reach);
+    sun.target.updateMatrixWorld();
+    const sc = sun.shadow.camera;
+    if (sc.right !== h || sc.near !== reach - h - 6) {
+      sc.left = -h; sc.right = h; sc.top = h; sc.bottom = -h;
+      sc.near = reach - h - 6; sc.far = reach + h + 6;
+      sc.updateProjectionMatrix();
+      sun.shadow.normalBias = Math.min(0.05, Math.max(0.012, texel * 1.2));
+    }
+    F.x = p.x; F.z = p.z;
+  }
+
   update(dt, t) {
     this.uniforms.uTime.value = t;
     const u = this.uniforms.uCheer;
     u.value += (this.cheerTarget - u.value) * Math.min(1, dt * 4);
     this.cheerTarget = Math.max(0, this.cheerTarget - dt * 0.35);
     this.updateStumps(dt * (this.stumpTimeScale ?? 1));
+    if (this.skyMesh) this.skyMesh.rotation.y += dt * 0.0015;   // the clouds drift
     if (this.scenery) this.scenery.update(dt, t);
   }
 }
