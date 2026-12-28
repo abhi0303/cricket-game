@@ -23,6 +23,7 @@ const SEAM_UP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 
 // Clips in which a player stands and watches: the head follows the ball (see PlayerModel.setLook).
 const WATCH_CLIPS = new Set(['ready', 'standField', 'crouch', 'umpire', 'waitBat', 'backUp', 'idle']);
 const _look = new THREE.Vector3();
+const _pose = {};
 
 const SHOT_CLIP = {
   defend: 'shot_defend', straightDrive: 'shot_straightDrive', coverDrive: 'shot_coverDrive', flick: 'shot_flick',
@@ -151,6 +152,21 @@ export class MatchView {
   }
 
   hideAll() { for (const m of this.models.values()) m.root.visible = false; this.active.clear(); }
+
+  /**
+   * Where everyone on the field is now (world space), by player id: { x, z, yaw }. Taken before the next ball is
+   * set up, so the players can walk from there to their places (the ends may change in between).
+   */
+  snapshot() {
+    const out = new Map();
+    const yaw0 = this.frame.rotation.y;
+    for (const m of this.active) {
+      if (!m.root.visible || !m.player?.id) continue;
+      const p = m.root.getWorldPosition(_w);
+      out.set(m.player.id, { x: p.x, z: p.z, yaw: m.root.rotation.y + yaw0 });
+    }
+    return out;
+  }
 
   /**
    * Attach to a new delivery: decide which models are on the field. Batters, the bowler and the fielders wear the
@@ -311,6 +327,14 @@ export class MatchView {
     if (this.replay) { this.updateReplay(dt); return; }
     const sim = this.sim;
     if (!sim) return;
+    if (this.director) {
+      // Between balls (see BreakDirector): it moves the players; the ball stays in the bowler's hand.
+      this.updateHolder();
+      this.director.apply(this, dt);
+      this.syncBall(dt);
+      this.aim.visible = this.band.visible = false;
+      return;
+    }
     const t = sim.t;
     this.updateHolder();
     this.lookAt = this.watchPoint();
@@ -364,9 +388,22 @@ export class MatchView {
   }
 
   syncActor(actor, v, t, dt) {
-    const sim = this.sim;
+    const p = this.actorPose(actor, v, t, _pose);
     const m = v.model;
-    let clip = 'idle', ct = actor.actionT || 0, x = actor.x, z = actor.z, yaw = actor.yaw ?? 0, blend;
+    m.setShuffle(p.shuffle, t);
+    if (v.kind === 'umpire') m.root.visible = !this.hideUmpire;
+    m.setLook(p.watch && this.lookAt ? this.lookAt : null);
+    m.setPosition(p.x, p.z, p.yaw);
+    m.play(p.clip, p.ct, Math.max(dt, 0.001), p.blend);
+  }
+
+  /**
+   * Where an actor is and what it's doing at sim time t, from the sim (out: { clip, ct, x, z, yaw, blend, shuffle,
+   * watch }). Also gives the between-ball director the pose each player has to be in when the delivery starts.
+   */
+  actorPose(actor, v, t, out = {}) {
+    const sim = this.sim;
+    let clip = 'idle', ct = actor.actionT || 0, x = actor.x, z = actor.z, yaw = actor.yaw ?? 0, blend, shuf = null;
     switch (v.kind) {
       case 'striker':
       case 'nonStriker': {
@@ -401,7 +438,7 @@ export class MatchView {
           yaw = actor.end === 'striker' ? Math.PI : 0;
           if (actor.end === 'striker' && !isStriker) { yaw = Math.PI / 2; clip = 'stance'; }
         }
-        m.setShuffle(shuffle ? x - BATTER_X : null, t);
+        shuf = shuffle ? x - BATTER_X : null;
         break;
       }
       case 'bowler': {
@@ -450,10 +487,9 @@ export class MatchView {
       }
       case 'legUmpire': clip = 'umpire'; ct = t; yaw = Math.PI / 2; break;
     }
-    if (v.kind === 'umpire') m.root.visible = !this.hideUmpire;
-    m.setLook(WATCH_CLIPS.has(clip) && v.kind !== 'striker' && this.lookAt ? this.lookAt : null);
-    m.setPosition(x, z, yaw);
-    m.play(clip, ct, Math.max(dt, 0.001), blend);
+    out.clip = clip; out.ct = ct; out.x = x; out.z = z; out.yaw = yaw; out.blend = blend; out.shuffle = shuf;
+    out.watch = WATCH_CLIPS.has(clip) && v.kind !== 'striker';
+    return out;
   }
 
   /** Which way a fielder faces for a take and (for a dive) which side he goes, worked out once per take. */

@@ -13,7 +13,7 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const ease = t => t * t * (3 - 2 * t);
 
 export function emptyPose() {
-  const p = { root: [0, 0, 0], rootRot: [0, 0, 0], bat: null, ikL: null, ikR: null, ballHand: null, legIK: 0, ftL: null, ftR: null, poleL: null, poleR: null };
+  const p = { root: [0, 0, 0], rootRot: [0, 0, 0], bat: null, ikL: null, ikR: null, ikLw: 1, ikRw: 1, ballHand: null, legIK: 0, ftL: null, ftR: null, poleL: null, poleR: null };
   for (const j of JOINTS) p[j] = [0, 0, 0];
   return p;
 }
@@ -34,6 +34,7 @@ export function copyPose(dst, src) {
   dst.root = src.root.slice(); dst.rootRot = src.rootRot.slice();
   dst.bat = src.bat ? { H: src.bat.H.slice(), T: src.bat.T.slice(), F: src.bat.F.slice() } : null;
   dst.ikL = src.ikL ? src.ikL.slice() : null; dst.ikR = src.ikR ? src.ikR.slice() : null;
+  dst.ikLw = src.ikLw ?? 1; dst.ikRw = src.ikRw ?? 1;
   dst.ballHand = src.ballHand;
   dst.legIK = src.legIK || 0;
   for (const k of OPT) dst[k] = src[k] ? src[k].slice() : null;
@@ -49,8 +50,13 @@ export function blendPose(out, a, b, t) {
   out.rootRot = lerp3(a.rootRot, b.rootRot, t);
   if (a.bat && b.bat) out.bat = { H: lerp3(a.bat.H, b.bat.H, t), T: lerp3(a.bat.T, b.bat.T, t), F: lerp3(a.bat.F, b.bat.F, t) };
   else out.bat = t < 0.5 ? (a.bat && { ...a.bat }) : (b.bat && { ...b.bat });
-  out.ikL = t < 0.5 ? a.ikL : b.ikL;
-  out.ikR = t < 0.5 ? a.ikR : b.ikR;
+  // Hand IK targets (ikL / ikR, root space) move between poses; one that only one pose has fades in or out with
+  // its weight (ikLw / ikRw: 0 = the hand where the arm's own pose or the bat puts it, 1 = on the target).
+  for (const [k, kw] of [['ikL', 'ikLw'], ['ikR', 'ikRw']]) {
+    const wa = a[k] ? (a[kw] ?? 1) : 0, wb = b[k] ? (b[kw] ?? 1) : 0;
+    out[k] = a[k] && b[k] ? lerp3(a[k], b[k], t) : (a[k] || b[k]) ? (a[k] || b[k]).slice() : null;
+    out[kw] = lerp(wa, wb, t);
+  }
   out.ballHand = t < 0.5 ? a.ballHand : b.ballHand;
   // IK fades in/out; targets are kept from whichever side has them
   out.legIK = lerp(a.legIK || 0, b.legIK || 0, t);
@@ -620,6 +626,183 @@ const CLIPS = {
   sig_bye: keyed(2.5, [[0, {}], [0.3, { armR: [-165, 0, -5], foreR: [0, 0, 0] }], [2.5, { armR: [-165, 0, -5] }]]),
 };
 for (const [k, v] of Object.entries(SHOT_CLIPS)) CLIPS['shot_' + k] = v;
+
+// ---------------------------------------------------------------- between deliveries
+// Small routines for the gap between balls (see BreakDirector). Hands that come off the bat or go to the helmet,
+// the gloves or the hips use hand IK targets (root space: +x the player's left, +z forward), weighted so they
+// travel smoothly to and from where the arm or the bat would put them.
+
+// The batter at ease: the bat in the bottom (right) hand in front of him, blade down and the toe just off the grass,
+// the top hand on the handle (ikLw 0) until it's needed.
+const EASE_BAT = BAT([-0.12, 1.01, 0.1], [0.02, 0.97, -0.24], [0, 0.25, 1]);
+const EASE_BAT_UP = BAT([-0.13, 1.1, 0.17], [0.05, 0.9, -0.42], [0, 0.4, 1]);
+const EASE = { bat: EASE_BAT, ikL: [0.2, 0.92, 0.08], ikLw: 0, torso: [5, 0, 0], head: [0, 0, 0], thighL: [-3, 0, 4], thighR: [3, 0, -4] };
+const GLOVE = (x, y, z, o = {}) => ({ ...EASE, bat: EASE_BAT_UP, ikL: [x, y, z], ikLw: 1, torso: [10, -8, 0], head: [34, -14, 0], ...o });
+const HELMET = (x, y, z, o = {}) => ({ ...EASE, ikL: [x, y, z], ikLw: 1, poleL: [0.9, -0.4, 0.5], torso: [3, 4, 0], head: [-6, 6, 0], ...o });
+// Gardening: bent over the bat, tapping down a spot on the pitch in front of him with the toe of the blade.
+const TAP_BAT = (lift = 0) => BAT([-0.02, 0.86 + lift, 0.36], [0.0, 0.88, -0.47], [0, 0.47, 0.88]);
+const TAP_DOWN = { legIK: 1, ftL: FT(0.13, 0.02, 10), ftR: FT(-0.13, -0.02, -10), root: [0, -0.15, -0.04], torso: [40, 0, 0], head: [30, 0, 0], bat: TAP_BAT() };
+const TAP_UP = { ...TAP_DOWN, bat: TAP_BAT(0.07), torso: [38, 0, 0] };
+// Talking: an open right hand moving with the words, the left hand on the hip.
+const HIP_L = { ikL: [0.21, 0.99, -0.02], poleL: [1, 0.1, -0.6] };
+const HIP_R = { ikR: [-0.21, 0.99, -0.02], poleR: [-1, 0.1, -0.6] };
+const TALK = { ...HIP_L, armR: [-36, 0, -16], foreR: [-64, 0, 0], handR: [0, 0, -18], torso: [6, 0, 0], head: [2, 0, 0] };
+const LISTEN = { armL: [-26, 0, -8], foreL: [-50, 0, 0], armR: [-26, 0, 8], foreR: [-50, 0, 0], torso: [4, 0, 0], head: [6, 0, 0], thighL: [-4, 0, 5], thighR: [2, 0, -3] };
+const CLAP_APART = { ikL: [0.17, 1.12, 0.28], ikR: [-0.17, 1.12, 0.28], ikLw: 1, ikRw: 1, poleL: [1, -0.6, -0.2], poleR: [-1, -0.6, -0.2], torso: [6, 0, 0], head: [10, 0, 0] };
+const CLAP_TOGETHER = { ...CLAP_APART, ikL: [0.025, 1.14, 0.33], ikR: [-0.025, 1.14, 0.33] };
+const BALL_UP = { ikR: [-0.05, 1.14, 0.3], ikL: [0.07, 1.12, 0.31], ikRw: 1, ikLw: 1, poleL: [1, -0.6, 0], poleR: [-1, -0.6, 0], head: [30, 0, 0], torso: [8, 0, 0], ballHand: 'R' };
+
+Object.assign(CLIPS, {
+  // batter: the top hand comes off the handle and tugs at the bottom glove's strap, head down, then back on the bat
+  b_gloves: keyed(2.0, [
+    [0, EASE],
+    [0.4, GLOVE(-0.115, 0.99, 0.22)],
+    [0.6, GLOVE(-0.075, 1.02, 0.2)],
+    [0.8, GLOVE(-0.115, 0.99, 0.22)],
+    [1.0, GLOVE(-0.075, 1.02, 0.2)],
+    [1.25, GLOVE(-0.11, 0.99, 0.22, { head: [26, -10, 0] })],
+    [1.6, { ...EASE, ikL: [0.12, 0.97, 0.2], ikLw: 1, head: [2, 0, 0] }],
+    [2.0, EASE],
+  ]),
+  // batter: settles the helmet (a hand on the side of the grille, a push up, again), then the hand back on the bat
+  b_helmet: keyed(1.7, [
+    [0, EASE],
+    [0.4, HELMET(0.075, 1.63, 0.19)],
+    [0.62, HELMET(0.065, 1.69, 0.17, { head: [-10, 4, 3] })],
+    [0.84, HELMET(0.075, 1.64, 0.19)],
+    [1.05, HELMET(0.065, 1.69, 0.17, { head: [-8, 4, 2] })],
+    [1.32, { ...EASE, ikL: [0.17, 1.18, 0.18], ikLw: 1, head: [0, 0, 0] }],
+    [1.7, EASE],
+  ]),
+  // batter: gardening, three taps of the bat on the pitch
+  b_tap: keyed(1.9, [
+    [0, EASE], [0.42, TAP_DOWN], [0.56, TAP_UP], [0.7, TAP_DOWN], [0.84, TAP_UP], [0.98, TAP_DOWN],
+    [1.4, { ...TAP_DOWN, head: [14, 0, 0], torso: [34, 0, 0] }], [1.9, EASE],
+  ]),
+  // the batter at ease between balls, the bat in the bottom hand, breathing, glancing round
+  b_ease: proc(4, (t, p) => {
+    Object.assign(p, copyPose(emptyPose(), Object.assign(base(), EASE)));
+    p.torso = [5 + S(t * 2.2) * 0.8, 0, 0]; p.head = [2, 7 * S(t * 0.6), 0];
+  }),
+  // a batter walking with the bat in the bottom hand, blade down, the other arm swinging free
+  walkBat: proc(1.05, (t, p) => {
+    walkPose(t, p, 1.05);
+    const s = S(t / 1.05 * Math.PI * 2);
+    p.torso = [3, 0, 0];
+    p.armR = [-10, 0, -10]; p.foreR = [-20, 0, 0];
+    p.bat = { H: [-0.25, 0.78, 0.16 + 0.03 * s], T: [-0.3, 0.05, 0.24 + 0.05 * s], F: [0, 0, 1] };
+    p.ikL = [0.22, 0.84, 0.02 - 0.12 * s]; p.ikLw = 1; p.poleL = [0.4, 0, -1];
+  }),
+  // walking with the ball in the hand
+  walkBall: proc(1, (t, p) => { walkPose(t, p); p.armR = [-8 * S(t * Math.PI * 2), 0, -8]; p.foreR = [-38, 0, 0]; p.ballHand = 'R'; }),
+  // the bowler walking back to his mark, polishing the ball on his trousers
+  walkPolish: proc(1, (t, p) => {
+    walkPose(t, p);
+    p.ikR = [-0.13, 0.9 + S(t * Math.PI * 4.4) * 0.06, 0.13]; p.poleR = [-1, -0.4, -0.4];
+    p.torso = [7, 0, 0]; p.head = [14, 0, 0]; p.ballHand = 'R';
+  }),
+  // standing, polishing it
+  polish: proc(1.2, (t, p) => {
+    p.ikR = [-0.13, 0.9 + S(t * Math.PI * 4.4) * 0.06, 0.13]; p.poleR = [-1, -0.4, -0.4];
+    p.torso = [6, 0, 0]; p.head = [16, 0, 0]; p.thighL = [-4, 0, 5]; p.thighR = [3, 0, -4]; p.ballHand = 'R';
+  }),
+  // the bowler looks over the ball: both hands up in front, turning it to the seam
+  bw_inspect: keyed(1.8, [
+    [0, { ballHand: 'R' }],
+    [0.4, BALL_UP],
+    [0.75, { ...BALL_UP, handR: [0, 35, 0], handL: [0, -20, 0] }],
+    [1.1, { ...BALL_UP, handR: [0, -28, 0], handL: [0, 15, 0] }],
+    [1.4, { ...BALL_UP, head: [14, 0, 0] }],
+    [1.8, { ...BALL_UP, ikLw: 0, ikRw: 0, head: [0, 0, 0], torso: [2, 0, 0] }],
+  ]),
+  // the bowler rehearses his action, slowly: gather side-on, the arm over the top, through, and relax
+  bw_shadow: keyed(1.8, [
+    [0, { ballHand: 'R' }],
+    [0.45, { armL: [-158, 0, 16], foreL: [-15, 0, 0], armR: [55, 0, -14], foreR: [-20, 0, 0], handR: [-20, 0, 0], torso: [-6, 55, 0], head: [-4, -50, 0],
+      hips: [0, 12, 0], thighL: [-28, 0, 4], shinL: [34, 0, 0], ballHand: 'R' }],
+    [0.9, { armL: [-40, 0, 36], foreL: [-60, 0, 0], armR: [180, 0, -6], foreR: [-2, 0, 0], torso: [6, 12, 0], head: [0, -8, 0], ballHand: 'R' }],
+    [1.2, { armL: [8, 0, 22], foreL: [-40, 0, 0], armR: [292, 0, 6], foreR: [-14, 0, 0], torso: [22, -12, 0], head: [4, 10, 0], ballHand: 'R' }],
+    [1.8, { armR: [353, 0, -7], foreR: [-8, 0, 0], torso: [3, 0, 0], ballHand: 'R' }],
+  ]),
+  // the bowler or captain waves a fielder into place: arm out towards him, a beckon or two
+  bw_signal: keyed(1.7, [
+    [0, { ballHand: 'R' }],
+    [0.32, { armR: [-92, 0, -24], foreR: [-4, 0, 0], torso: [2, -6, 0], head: [-6, -8, 0], ballHand: 'R' }],
+    [0.55, { armR: [-96, 0, -26], foreR: [-38, 0, 0], handR: [25, 0, 0], ballHand: 'R' }],
+    [0.78, { armR: [-92, 0, -24], foreR: [-4, 0, 0], handR: [0, 0, 0], ballHand: 'R' }],
+    [1.0, { armR: [-96, 0, -26], foreR: [-38, 0, 0], handR: [25, 0, 0], ballHand: 'R' }],
+    [1.25, { armR: [-90, 0, -24], foreR: [-6, 0, 0], ballHand: 'R' }],
+    [1.7, { ballHand: 'R' }],
+  ]),
+  // conversation: the talker (an open hand with the words, the other on the hip) ...
+  talk: proc(2.4, (t, p) => {
+    Object.assign(p, copyPose(emptyPose(), Object.assign(base(), TALK)));
+    const beat = S(t * 5.4) * Math.max(0, S(t * 1.4 + 0.4));
+    p.armR = [-36 - 9 * beat, 4 * S(t * 2.2), -16]; p.foreR = [-64 + 12 * beat, 0, 0];
+    p.torso = [6, 5 * S(t * 0.9), 0]; p.head = [2 + 3 * S(t * 2.3), 4 * S(t * 0.7), 0];
+    p.ballHand = 'R';
+  }),
+  // ... pointing at a spot on the pitch as he explains
+  point: keyed(1.5, [
+    [0, { ...TALK, ballHand: 'R' }],
+    [0.35, { ...HIP_L, armR: [-58, 0, -10], foreR: [-4, 0, 0], handR: [-12, 0, 0], torso: [12, -4, 0], head: [20, -4, 0], ballHand: 'R' }],
+    [1.0, { ...HIP_L, armR: [-54, 0, -12], foreR: [-8, 0, 0], handR: [-12, 0, 0], torso: [12, -4, 0], head: [18, -4, 0], ballHand: 'R' }],
+    [1.5, { ...TALK, ballHand: 'R' }],
+  ]),
+  // ... the listener: hands together in front, weight on one leg, nodding along
+  listen: proc(2.4, (t, p) => {
+    Object.assign(p, copyPose(emptyPose(), Object.assign(base(), LISTEN)));
+    const nod = Math.max(0, S(t * 3.4)) * Math.min(1, Math.max(0, (t - 0.4) * 2));
+    p.head = [6 + 10 * nod, 3 * S(t * 0.8), 0];
+    p.torso = [4, 2 * S(t * 0.6), 0];
+  }),
+  // ... and replies with a small gesture of the right hand
+  reply: keyed(1.4, [
+    [0, LISTEN],
+    [0.35, { ...LISTEN, armR: [-66, 0, -20], foreR: [-70, 0, 0], handR: [-18, 0, 0], head: [0, 0, 0] }],
+    [0.6, { ...LISTEN, armR: [-70, 0, -24], foreR: [-62, 0, 0], handR: [-10, 0, 0], head: [8, 0, 0] }],
+    [0.9, { ...LISTEN, armR: [-66, 0, -20], foreR: [-70, 0, 0], handR: [-18, 0, 0], head: [2, 0, 0] }],
+    [1.4, LISTEN],
+  ]),
+  // two clap of the hands (fielders geeing each other up; the keeper banging his gloves together)
+  clap: keyed(1.5, [
+    [0, {}], [0.3, CLAP_APART], [0.44, CLAP_TOGETHER], [0.62, CLAP_APART], [0.76, CLAP_TOGETHER], [1.0, { ...CLAP_TOGETHER, head: [4, 0, 0] }],
+    [1.5, { ...CLAP_TOGETHER, ikLw: 0, ikRw: 0, head: [0, 0, 0], torso: [2, 0, 0] }],
+  ]),
+  // a fist bump with a team-mate standing in front
+  bump: keyed(1.3, [
+    [0, {}],
+    [0.42, { armR: [-80, 0, 4], foreR: [-12, 0, 0], torso: [6, 8, 0], head: [-4, 0, 0] }],
+    [0.58, { armR: [-76, 0, 4], foreR: [-18, 0, 0], torso: [6, 8, 0], head: [-4, 0, 0] }],
+    [1.3, {}],
+  ]),
+  // stretches: arms above the head, leaning one way then the other ...
+  stretchUp: keyed(2.4, [
+    [0, {}],
+    [0.5, { armL: [-172, 0, 8], armR: [-172, 0, -8], foreL: [-30, 0, 0], foreR: [-30, 0, 0], torso: [-4, 0, 0], head: [-10, 0, 0] }],
+    [1.1, { armL: [-168, 0, 16], armR: [-176, 0, -2], foreL: [-36, 0, 0], foreR: [-22, 0, 0], torso: [-2, 0, 11], head: [-8, 0, 6] }],
+    [1.7, { armL: [-176, 0, 2], armR: [-168, 0, -16], foreL: [-22, 0, 0], foreR: [-36, 0, 0], torso: [-2, 0, -11], head: [-8, 0, -6] }],
+    [2.4, {}],
+  ]),
+  // ... and a side lunge, one leg then the other
+  stretchSide: keyed(2.6, [
+    [0, { legIK: 1, ftL: FT(0.13, 0, 6), ftR: FT(-0.13, 0, -6) }],
+    [0.5, { legIK: 1, ftL: FT(0.46, 0.02, 24), ftR: FT(-0.42, 0, -18), root: [0.17, -0.21, 0], torso: [18, 0, 8], head: [4, 0, -4],
+      armL: [-26, 0, 6], foreL: [-44, 0, 0], armR: [-34, 0, -12], foreR: [-52, 0, 0] }],
+    [1.15, { legIK: 1, ftL: FT(0.46, 0.02, 24), ftR: FT(-0.42, 0, -18), root: [0.2, -0.25, 0], torso: [20, 0, 9], head: [4, 0, -4],
+      armL: [-26, 0, 6], foreL: [-44, 0, 0], armR: [-34, 0, -12], foreR: [-52, 0, 0] }],
+    [1.7, { legIK: 1, ftL: FT(0.46, 0.02, 24), ftR: FT(-0.42, 0, -18), root: [-0.18, -0.22, 0], torso: [18, 0, -8], head: [4, 0, 4],
+      armL: [-34, 0, 12], foreL: [-52, 0, 0], armR: [-26, 0, -6], foreR: [-44, 0, 0] }],
+    [2.15, { legIK: 1, ftL: FT(0.46, 0.02, 24), ftR: FT(-0.42, 0, -18), root: [-0.2, -0.24, 0], torso: [20, 0, -9], head: [4, 0, 4],
+      armL: [-34, 0, 12], foreL: [-52, 0, 0], armR: [-26, 0, -6], foreR: [-44, 0, 0] }],
+    [2.6, { legIK: 1, ftL: FT(0.13, 0, 6), ftR: FT(-0.13, 0, -6) }],
+  ]),
+  // standing about: hands on the hips
+  akimbo: proc(3, (t, p) => {
+    Object.assign(p, copyPose(emptyPose(), Object.assign(base(), HIP_L, HIP_R)));
+    p.torso = [2 + S(t * 2) * 1, 2 * S(t * 0.7), 0]; p.thighL = [-2, 0, 6]; p.thighR = [2, 0, -6];
+  }),
+});
 
 export function getClip(name) { return CLIPS[name] || CLIPS.idle; }
 export { CLIPS };

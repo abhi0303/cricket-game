@@ -1,11 +1,16 @@
 // Runs a match the human is playing: ball by ball, with input profiles, cameras, HUD,
 // replays and overlays. Scoring only ever goes through MatchEngine.recordBall().
 
-import { buildDeliverySim, ensureBowler } from './MatchSim.js';
-import { chooseBowler } from '../ai/BowlingAI.js';
+import { buildDeliverySim, ensureBowler, fieldersFor, fieldLimitsFor, bowlerKind } from './MatchSim.js';
+import { chooseBowler, chooseFieldChange } from '../ai/BowlingAI.js';
+import { FIELD_PRESETS, fieldSpots, tweakField, matchFielders } from './FieldPlacements.js';
+import { BreakPlanner } from './Presentation.js';
+import { BreakDirector } from '../scene/BreakDirector.js';
+import { careerLine, formatOf, batAverage, strikeRate, FORMATS } from './CareerStats.js';
+import { oversString } from './CricketRules.js';
 import { deliveryTypesFor, PITCH } from './BallPhysics.js';
 import { PHYSICS, lengthDef, defaultLengthTarget, clampToLength } from './PhysicsConfig.js';
-import { BOWLING_TYPES } from './PlayerAttributes.js';
+import { BOWLING_TYPES, ROLE_LABELS } from './PlayerAttributes.js';
 import { RNG, clamp } from '../utils/Random.js';
 import { HUD, renderOverlay, hideOverlay, pauseHTML, bowlerSelectHTML, inningsBreakHTML, resultHTML, scorecardHTML, settingsHTML, skipHTML, simulatingHTML, updateSimulating, testBreakHTML, stumpsHTML } from '../ui/HUD.js';
 import { simulateBalls, simulateAcross, untilStumps, chaseFinishReached } from './SkipSim.js';
@@ -39,6 +44,12 @@ export class MatchController {
     this.simulating = null;   // skip-ahead in progress
     this.captainPicks = false; // the AI chooses the human's bowlers (they still bowl) for the rest of the innings
     this.lastSession = null;
+    // between balls (see Presentation.js and BreakDirector): the captain's field and what's shown while it's set
+    this.planner = new BreakPlanner(this.rng);
+    this.fieldState = null;   // the field kept from ball to ball: { key, inn, bowler, ids, preset, field, changed }
+    this.director = null;     // the break being shown
+    this.breakMemory = {};    // variants shown last (so the next break picks another)
+    this.fresh = true;        // nothing on the field to carry over (start, after a skip, a new innings or day)
   }
 
   get settings() { return this.app.settings; }
@@ -66,6 +77,7 @@ export class MatchController {
   }
 
   destroy() {
+    this.endPresentation();
     clearTimeout(this.reviewTimer);
     this.reviewView?.clear();
     this.simulating = null;
@@ -89,23 +101,33 @@ export class MatchController {
       const id = chooseBowler({ engine: e, eligible: e.eligibleBowlers(), rng: this.rng });
       e.setBowler(id);
       const p = e.player(id);
-      if (inn.legalBalls > 0 || inn.overs.length) toast(`Over ${inn.overs.length + 1}: <b>${esc(p.name)}</b> (${esc(BOWLING_TYPES[p.bowlingType].label)}) from the ${END_NAMES[inn.overs.length % 2]}`, 2400);
+      // shown now, or in place of the new over's caption when between-ball cinematics are off (see setupBall)
+      if (inn.legalBalls > 0 || inn.overs.length) this.overToast = `Over ${inn.overs.length + 1}: <b>${esc(p.name)}</b> (${esc(BOWLING_TYPES[p.bowlingType].label)}) from the ${END_NAMES[inn.overs.length % 2]}`;
     }
     this.setupBall();
   }
 
   setupBall() {
     const e = this.engine, inn = e.innings, app = this.app;
+    this.endPresentation();
+    const bowlerP = e.player(inn.currentBowler);
+    // What comes before this ball (Presentation.js): a new field now and then, and what's shown while it's set.
+    const plan = this.planner.plan(e, { lastResult: this.lastResult, enabled: this.settings.cinematics !== false, bowlerKind: bowlerKind(bowlerP) }) || { kind: null };
+    const snap = plan.kind ? (this.fresh ? new Map() : app.view.snapshot()) : null;   // before the ends change
+    const prevBatters = new Set(!this.fresh && this.sim ? this.sim.runners.map(r => r.id) : []);
+    this.fresh = false;
     const endIdx = inn.overs.length % 2;
     app.stadium.setEnds(endIdx);
     const userBowling = inn.bowlingTeam === this.userTeamId;
     const userBatting = inn.battingTeam === this.userTeamId;
+    const field = this.fieldFor(plan, bowlerP, userBowling);
     // Under auto-play the delivery is AI against AI; the cameras and HUD still follow the human's side.
     this.sim = buildDeliverySim(e, {
       rng: this.rng,
       userTeamId: this.auto ? null : this.userTeamId,
       assistRunning: this.settings.assistRunning,
-      fieldPreset: userBowling && this.userFieldPreset !== 'auto' ? this.userFieldPreset : null,
+      fieldPreset: field.preset,
+      field: field.field,
       lastSpecs: this.lastSpecs,
       unlockSpeeds: !!this.app.debugPhysics,
     });
@@ -130,17 +152,109 @@ export class MatchController {
     this.applyLook();
     app.view.bind(sim, { battingTeam: e.battingTeam, bowlingTeam: e.bowlingTeam });
     app.view.aim.userHidden = !this.settings.aimMarker;
-    app.cameras.set(userBatting ? 'batting' : 'bowling', { phase: 'aim' }, true);
     this.hud.updateScore(e, this.lastResult);
     this.hud.timing(null);
     this.hud.hideBanner();
     this.hud.prompt(null);
     this.recorded = false;
     this.boundaryCamAt = null;
-    this.state = 'ball';
     this.deadT = 0;
     this.replayed = false;
     app.sound.crowd(0.1);
+    const back = userBatting ? { mode: 'batting', opts: {} } : { mode: 'bowling', opts: { phase: 'aim' } };
+    const presenting = !!(plan.kind && snap);
+    if (this.overToast) { if (!presenting || plan.featured !== 'over') toast(this.overToast, 2400); this.overToast = null; }
+    if (presenting) this.startPresentation(plan, snap, prevBatters, back, field);
+    else { app.cameras.set(back.mode, back.opts, true); this.state = 'ball'; }
+  }
+
+  /**
+   * The field for the coming ball. The captain keeps it from ball to ball and sets it again at a new over, for a
+   * new batter and every three legal balls (see Presentation.js): a preset for the situation, or the same one
+   * adjusted, with the fielders walking as little as they can. A field the player picked is kept as it is.
+   */
+  fieldFor(plan, bowlerP, userBowling) {
+    const e = this.engine, inn = e.innings;
+    const key = `${e.state.current}:${e.state.ballsBowled}`;
+    const fs = this.fieldState;
+    const { outfield } = fieldersFor(e, bowlerP.id);
+    const limits = fieldLimitsFor(e);
+    const own = userBowling && !this.auto && this.userFieldPreset !== 'auto' ? this.userFieldPreset : null;
+    const same = !!fs && fs.inn === e.state.current && fs.bowler === bowlerP.id && fs.ids.size === outfield.length && outfield.every(p => fs.ids.has(p.id));
+    if (same && fs.key === key && (!own || own === fs.preset)) return fs;   // the same ball set up again
+    const from = new Map(fs && fs.inn === e.state.current ? fs.field.map(f => [f.player.id, f.spot]) : []);
+    let preset = fs?.preset, field, changed = true;
+    if (own) {
+      preset = own;
+      if (same && fs.preset === own) { field = fs.field; changed = false; } else field = matchFielders(fieldSpots(own, limits), outfield, from);
+    } else if (!same || plan.fieldChange) {
+      const st = inn.batters[inn.striker];
+      preset = chooseFieldChange({
+        bowler: bowlerP, situation: e.situation(), strategy: e.bowlingTeam.strategy?.fieldApproach || 'auto',
+        newBatter: (st?.balls || 0) < 4, current: same ? fs.preset : null, rng: this.rng, test: e.isTest,
+      });
+      // the same field again: a couple of fielders moved a few metres (sometimes one in from the rope or out to it)
+      const spots = same && preset === fs.preset
+        ? tweakField(fs.field.map(f => f.spot), this.rng, { count: this.rng.int(2, 3), bigMove: this.rng.chance(0.35), limits })
+        : fieldSpots(preset, limits);
+      field = matchFielders(spots, outfield, from);
+    } else { field = fs.field; changed = false; }
+    if (changed) this.planner.fieldSet(e);
+    this.fieldState = { key, inn: e.state.current, bowler: bowlerP.id, ids: new Set(outfield.map(p => p.id)), preset, field, changed };
+    return this.fieldState;
+  }
+
+  // ------------------------------------------------------------------ between balls
+  /** Play out the gap before this ball (BreakDirector): the camera and players only, then the delivery starts. */
+  startPresentation(plan, snap, prevBatters, back, field) {
+    const app = this.app;
+    // a three-ball field change that left the field as it was (the player's own field) has nothing to show
+    if (plan.featured === 'field' && !field.changed) plan = { ...plan, featured: 'interaction', interaction: this.planner.pickInteraction({ lastResult: this.lastResult, bowlerKind: this.sim.kind }) };
+    const newcomer = plan.newBatter ? this.sim.runners.find(r => !prevBatters.has(r.id))?.id || null : null;
+    app.view.hideUmpire = false;
+    this.director = new BreakDirector({
+      view: app.view, cams: app.cameras, camera: app.cameras.camera, snap, plan, rng: this.rng, back, newcomer,
+      info: this.breakInfo(plan, field, newcomer), memory: this.breakMemory,
+      viewH: app.view.renderer?.domElement?.clientHeight || 720,
+    });
+    app.view.director = this.director;
+    this.state = 'present';
+  }
+
+  /** Captions for the break: the new over's bowler, the new batter, the field. (HTML) */
+  breakInfo(plan, field, newcomer) {
+    const e = this.engine, inn = e.innings, info = {};
+    const label = FIELD_PRESETS[field.preset]?.label || 'Custom field';
+    const limits = fieldLimitsFor(e);
+    const out = field.field.filter(f => f.spot.deep).length, close = field.field.filter(f => f.spot.close).length;
+    const pp = !e.isTest && limits.powerplay ? ' · <b>POWERPLAY</b>' : '';
+    if (plan.featured === 'over') {
+      const bw = e.player(inn.currentBowler), s = inn.bowlers[bw.id];
+      const fig = s && s.balls ? `${oversString(s.balls)}-${s.maidens}-${s.runs}-${s.wickets}` : 'First over';
+      info.over = { main: `<small>OVER ${inn.overs.length + 1}</small>${esc(bw.name)}`, sub: `${esc(BOWLING_TYPES[bw.bowlingType].label)} · ${fig}${pp}` };
+    }
+    if (newcomer) {
+      const p = e.player(newcomer), fmt = formatOf(e.config);
+      const line = careerLine(this.app.careers, newcomer, fmt);
+      const fl = FORMATS.find(f => f.id === fmt)?.label || '';
+      info.batter = {
+        main: `<small>NEW BATTER</small>${esc(p.name)}`,
+        sub: line.inn ? `${esc(fl)}: <b>${line.runs}</b> runs · avg ${batAverage(line)} · SR ${strikeRate(line)}` : `${esc(ROLE_LABELS[p.role] || '')} · first ${esc(fl)} innings`,
+      };
+    }
+    info.field = { changed: field.changed, main: `<small>FIELD</small>${esc(label)}`, sub: `${out} on the boundary · ${close} close catcher${close === 1 ? '' : 's'}${pp}` };
+    return info;
+  }
+
+  /** Hand the scene back to the delivery (also when a break is cut short: a skip, a declaration, quitting). */
+  endPresentation() {
+    if (!this.director) return;
+    this.director = null;
+    const view = this.app.view;
+    view.director = null;
+    for (const m of view.active) m.crossfade(0.3);
+    this.hud.dip(0);
+    this.hud.caption(null);
   }
 
   /** Kit, ball and sightscreens for the format: whites and a red ball for Tests. The ball gets grubbier with age. */
@@ -181,6 +295,20 @@ export class MatchController {
       if (hl && this.settings.autoReplay && !this.replayed && this.deadT > 1.3 && this.app.view.hasReplay()) { this.startReplay(); return; }
       if (input.pressed('replay')) { this.startReplay(); return; }
       if ((input.pressed('continue') && this.deadT > 0.35) || this.deadT > (hl ? 3.4 : 2.4)) this.afterBall();
+    } else if (this.state === 'present') {
+      // between balls: nothing can be bowled or played; continue skips to the ball
+      input.setProfile('between');
+      const d = this.director;
+      if (input.pressed('continue') && d.T > 0.25) d.skip();
+      d.update(dt);
+      this.app.view.update(dt);
+      this.hud.dip(d.dipA);
+      this.hud.caption(d.captionNow());
+      if (d.done) {
+        this.endPresentation();
+        this.state = 'ball';
+        if (this.rebuildAtHandover) { this.rebuildAtHandover = false; this.setupBall(); }
+      }
     } else if (this.state === 'review') {
       this.updateReview(dt);
     } else if (this.state === 'replay') {
@@ -209,6 +337,7 @@ export class MatchController {
   cameraContext() {
     if ((this.state === 'replay' || this.state === 'review') && this.camCtx) return this.camCtx;
     const sim = this.sim;
+    if (this.director) return { frameYaw: this.app.stadium.frame.rotation.y, bowler: sim?.bowler, shot: this.director.S };
     const b = sim?.ball;
     return { frameYaw: this.app.stadium.frame.rotation.y, bowler: sim?.bowler, ball: b?.p, ballV: b && !b.holder && (b.state === 'batted' || b.state === 'thrown') ? b.v : null };
   }
@@ -654,7 +783,13 @@ export class MatchController {
     if (this.state === 'review') { hud.meter(null); hud.prompt(null); hud.hints(input, 'between', [['continue', 'Skip to the decision'], ['pause', 'Pause']]); return; }
     // Field chart turned to match the player's camera: from the bowler's end the striker is at the top.
     const view = this.userBatting ? this.app.cameras.battingView : this.app.cameras.bowlingView;
-    hud.fieldMap(sim, viewEnd(view) === 'bowler' ? 1 : -1, this.state === 'ball' && this.userBatting ? this.aim : null);
+    hud.fieldMap(this.director ? this.director.mapState : sim, viewEnd(view) === 'bowler' ? 1 : -1, this.state === 'ball' && this.userBatting ? this.aim : null);
+    if (this.director) {
+      hud.meter(null);
+      hud.prompt(null);
+      hud.hints(input, 'between', [['continue', 'Skip'], ['pause', 'Pause']]);
+      return;
+    }
     if (this.state === 'between' || this.state === 'replay') {
       hud.meter(null);
       hud.prompt(null);
@@ -804,6 +939,8 @@ export class MatchController {
   /** The player declares (Tests). The ball in progress, if any, is abandoned. */
   declareInnings() {
     const e = this.engine;
+    this.endPresentation();
+    this.fresh = true;
     this.overlay.onchange = this.overlay.oninput = null;
     hideOverlay(this.overlay);
     this.app.view.stopReplay();
@@ -819,6 +956,8 @@ export class MatchController {
   /** Stumps at the end of a day in a Test. */
   showStumps(day) {
     const e = this.engine;
+    this.endPresentation();
+    this.fresh = true;
     this.state = 'overlay';
     this.app.view.stopReplay();
     this.app.saveMatch(e);
@@ -855,6 +994,8 @@ export class MatchController {
   }
 
   showInningsBreak() {
+    this.endPresentation();
+    this.fresh = true;
     this.state = 'overlay';
     this.auto = false;   // the chase starts under the player's control unless they pick otherwise
     this.captainPicks = false;
@@ -882,6 +1023,10 @@ export class MatchController {
     if (this.state === 'ball' && this.sim?.phase === 'ready') {
       if (!on && this.engine.innings?.bowlingTeam === this.userTeamId) this.typeIndex = 0;
       this.setupBall();
+    } else if (this.state === 'present' || (this.state === 'paused' && this.prevState === 'present')) {
+      // between balls: the ball is set up again for the new control once the break is over
+      if (!on && this.engine.innings?.bowlingTeam === this.userTeamId) this.typeIndex = 0;
+      this.rebuildAtHandover = true;
     }
   }
 
@@ -914,6 +1059,8 @@ export class MatchController {
    */
   skipAhead({ title, stop = null, watch = false, across = false, thenStumps = false }) {
     const e = this.engine;
+    this.endPresentation();
+    this.fresh = true;
     this.app.view.stopReplay();
     this.pendingEvents = null;
     this.afterReplay = null;
@@ -959,6 +1106,7 @@ export class MatchController {
   }
 
   showResult() {
+    this.endPresentation();
     this.state = 'overlay';
     const r = this.engine.state.result;
     const userWon = r.winner && this.engine.team(r.winner).isUser;

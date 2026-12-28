@@ -117,3 +117,34 @@ export function chooseField({ bowler, situation, strategy = 'auto', newBatter = 
   if (s.phaseOfInnings === 'early') return kind === 'spin' ? 'spin' : 'attacking';
   return kind === 'spin' ? 'spin' : 'balanced';
 }
+
+/**
+ * The captain's field for the next few balls (field changes between balls): a preset chosen with some variety,
+ * weighted by the bowler's type, the state of the game and the team's field approach. The current field is
+ * favoured a little, as a captain keeps a field that's working (then only tweaks it).
+ */
+export function chooseFieldChange({ bowler, situation, strategy = 'auto', newBatter = false, current = null, rng, test = false }) {
+  const kind = BOWLING_TYPES[bowler.bowlingType]?.kind || 'pace';
+  const s = situation || {};
+  const w = kind === 'spin'
+    ? { spin: 3, spinClose: test ? 2.5 : 1, balanced: 1.5, legside: 1, defensive: 0.5 }
+    : { attacking: 2, offside: 2, balanced: 2.5, legside: 1, defensive: 0.6 };
+  const mul = (ids, k) => { for (const id of ids) if (w[id] != null) w[id] *= k; };
+  const attack = ['attacking', 'offside', 'spinClose', 'spin'];
+  if (newBatter) mul(attack, 2.2);
+  if (test) { mul(attack, 1.5); mul(['defensive'], 0.5); }
+  else if (s.phaseOfInnings === 'early') mul(['attacking', 'offside'], 1.6);
+  if (!test && s.phaseOfInnings === 'death') {
+    w.death = 4; w.defensive = (w.defensive || 0) + 2;
+    mul(['legside'], 2); mul(['attacking', 'offside'], 0.25); mul(['spinClose'], 0.1);
+  }
+  if (s.target != null && s.rrr != null) {
+    if (s.rrr > 10) { mul(['defensive', 'death'], 3); mul(['legside'], 1.5); }
+    else if (s.rrr < 6 && s.wicketsLeft > 3) mul(attack, 1.8);
+  }
+  const keep = { attacking: ['attacking', 'offside', 'spin', 'spinClose'], defensive: ['defensive', 'legside', 'death'], balanced: ['balanced', 'offside', 'legside', 'spin'] }[strategy];
+  if (keep) for (const id of Object.keys(w)) if (!keep.includes(id)) delete w[id];
+  if (!Object.keys(w).length) return chooseField({ bowler, situation, strategy, newBatter });
+  if (current && w[current] != null) w[current] *= 1.8;
+  return rng.weighted(Object.keys(w), id => w[id]);
+}

@@ -2,7 +2,7 @@
 // Used by the in-game match controller, the menu "attract mode" and the Node tests.
 
 import { DeliverySim } from './DeliverySim.js';
-import { assignFielders } from './FieldPlacements.js';
+import { assignFielders, fieldRestrictions } from './FieldPlacements.js';
 import { chooseDelivery, chooseBowler, chooseField } from '../ai/BowlingAI.js';
 import { BOWLING_TYPES } from './PlayerAttributes.js';
 import { aiShouldDeclare, aiEnforceFollowOn } from '../ai/CaptainAI.js';
@@ -32,9 +32,17 @@ export function autoFieldPreset(engine, bowler) {
   });
 }
 
+/** The fielding restrictions in force for the over about to be bowled (none in Tests but the leg-side rule). */
+export function fieldLimitsFor(engine) {
+  const inn = engine.innings;
+  return fieldRestrictions({ test: engine.isTest, overs: inn?.maxOvers || engine.config.overs, over: Math.floor((inn?.legalBalls || 0) / 6) });
+}
+
 /**
  * Create the DeliverySim for the next ball.
- * opts: { rng, userTeamId, assistRunning, fieldPreset, cpuSpec }
+ * opts: { rng, userTeamId, assistRunning, fieldPreset, field, cpuSpec }
+ * field: the fielders already placed ([{ player, spot }], e.g. a field kept from the last ball); otherwise the
+ * preset's positions (within the fielding restrictions) are filled from the bowling side.
  */
 export function buildDeliverySim(engine, opts) {
   const { rng } = opts;
@@ -44,7 +52,7 @@ export function buildDeliverySim(engine, opts) {
   const nonStriker = engine.player(inn.nonStriker);
   const { keeper, outfield } = fieldersFor(engine, bowler.id);
   const preset = opts.fieldPreset || autoFieldPreset(engine, bowler);
-  const field = assignFielders(preset, outfield);
+  const field = opts.field || assignFielders(preset, outfield, fieldLimitsFor(engine));
   const userBatting = !!opts.userTeamId && inn.battingTeam === opts.userTeamId;
   const userBowling = !!opts.userTeamId && inn.bowlingTeam === opts.userTeamId;
   const situation = engine.situation();

@@ -58,11 +58,12 @@ export class HUD {
     // a broadcast-style score strip along the bottom with everything else. The strip: the batting side (emblem,
     // name, score, overs and the state of play) on the left, the two batters and this over in the middle, the
     // bowler's figures (O-M-R-W) and the last ball's speed on the right.
-    root.innerHTML = `${HUD_TOP_LEFT}
+    root.innerHTML = `<div class="cine-dip" aria-hidden="true"></div>${HUD_TOP_LEFT}
       <div class="hud-right">
         <div class="fieldmap"><canvas aria-label="Field placings"></canvas></div>
         <div class="hints"></div>
       </div>${HUD_COMMON}
+      <div class="cine-cap" aria-live="polite"><div class="cc-main"></div><div class="cc-sub"></div></div>
       <div class="auto-badge hidden"><b>AUTO-PLAY</b> <span>The AI is playing for you · pause to take control</span></div>
       <div class="drs hidden"><div class="drs-head"></div><div class="drs-sub"></div><div class="drs-rows"></div><div class="drs-final"></div></div>
       <div class="tvbar">
@@ -240,6 +241,30 @@ export class HUD {
     this.set('.drs-sub', esc(o.sub || ''));
     this.set('.drs-rows', (o.rows || []).map(r => `<div class="drs-row"><span>${esc(r.label)}</span><b class="${r.tone}">${esc(r.value)}</b></div>`).join(''));
     this.set('.drs-final', o.final ? `<div class="drs-dec ${o.final.tone}">${esc(o.final.text)}</div><div class="drs-why">${esc(o.final.sub)}</div>` : '');
+  }
+
+  /** Between balls: the picture dips to dark while players are placed for a shot (a: 0 clear .. 1 dark). */
+  dip(a) {
+    const el = this.q('.cine-dip');
+    if (!el) return;
+    const v = a > 0.002 ? a.toFixed(3) : '0';
+    if (this.dipV === v) return;
+    this.dipV = v;
+    el.style.opacity = v;
+  }
+
+  /** Between balls: a lower-third caption (new over, new batter, field change): { main, sub, kind } (HTML), or null. */
+  caption(c) {
+    const el = this.q('.cine-cap');
+    if (!el) return;
+    const key = c ? `${c.kind}|${c.main}|${c.sub}` : '';
+    if (this.capKey === key) return;
+    this.capKey = key;
+    if (c) {
+      this.set('.cc-main', c.main);
+      this.set('.cc-sub', c.sub || '');
+      el.className = `cine-cap on ${c.kind || ''}`;
+    } else el.classList.remove('on');
   }
 
   replayTag(text) { this.show('.replay-tag', !!text); if (text) this.set('.replay-tag', `<i></i>${esc(text)}`); }
@@ -434,6 +459,7 @@ export function settingsHTML(s, battingViews, bowlingViews, { nets = false } = {
       <label>Touch controls ${sel('touch', [['auto', 'Auto (touch screens)'], ['on', 'On'], ['off', 'Off']], s.touch || 'auto')}</label>
       <label class="slider">Volume <input type="range" id="volume" data-setting="volume" min="0" max="1" step="0.05" value="${s.volume}"></label>
       ${nets ? '' : `<label>Replays after big moments ${sel('autoReplay', onOff, String(s.autoReplay))}</label>
+      <label>Between-ball cinematics ${sel('cinematics', onOff, String(s.cinematics !== false))}</label>
       <label>Bowling aim marker ${sel('aimMarker', [['true', 'Show'], ['false', 'Hide']], String(s.aimMarker))}</label>
       <label>Running between wickets ${sel('assistRunning', [['false', 'Manual'], ['true', 'Assisted']], String(s.assistRunning))}</label>`}
     </div>

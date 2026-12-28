@@ -188,6 +188,13 @@ Pick a **speed** with **E / Y / △** (faster) and **Q / B / ○** (slower): 150
   - Chasing: **Start the chase**, **Jump to the final overs** (the AI bats until the finish, then you take over), **Watch the chase** or **Simulate to the result**.
   - Defending: **Defend the total**, **Watch the final overs**, **Bowl the final overs** or **Simulate to the result**.
 
+**Between balls:** after a ball has been played the game cuts away for a few seconds, the way TV coverage does, then glides back to your camera for the next delivery. Nothing here touches the score, the over or the rules, and the bowler can't start his run-up until the camera is back.
+- **What you see:** the batter in close-up (adjusting his gloves or helmet, tapping down the pitch, stepping away to look at the bowler, or shadowing a shot slowly), the bowler and keeper talking it over side by side (with a point down the pitch and a reply), the bowler walking back to his mark (checking the ball, rehearsing his action, signalling to the field), fielders between balls (a fist bump and clap, the keeper clapping his gloves, a stretch), or a wide view of the ground while the field changes. Each is picked by weight (batter 30, bowler and keeper 20, bowler 20, fielders 15, shadow shot 15), never the same one twice running, and most balls go straight on.
+- **Bigger moments come first:** a new batter walking out (with his career line or "first T20 innings"), then the start of an over (the bowler's name, type, figures and the powerplay), then a field change, then an optional moment. After a boundary or a wicket the replay and the celebration play out first. Nothing is shown in the last three balls of a limited-overs innings, and a break never happens twice for the same ball.
+- **The field changes** at every new over, for every new batter and every three legal balls (wides and no-balls don't count), never while the ball is in play. The captain picks Attacking, Balanced, Defensive, Off-side attack, Leg-side defence, Spin attack, Spin: bat-pad or Death overs from the bowler, the format, the score, the required rate and the batter, or keeps the same field and moves two or three men, and always keeps within the fielding restrictions (two outside the circle in the powerplay, four in the middle overs of a 50-over game, five otherwise; no more than five on the leg side and two behind square there). Fielders walk to their new places by the shortest reassignment, and the field chart follows them. A field you picked yourself on the bowler-choice screen is kept.
+- **Camera:** smooth eased moves with a slight crane arc instead of cuts, the target leading into a shot and trailing out of it, and a short dip to dark when the players have to be placed for a shot. Players out of shot catch up quickly, so a break lasts about 3 to 5 seconds.
+- **Skip:** Enter / A (or tapping Skip) ends a break straight away. **Between-ball cinematics** in Match Settings or **Pause → Settings** turns them off: the field still changes, just without the show.
+
 **Pause, scorecard and statistics:** the pause menu shows a match summary next to the options: the score and situation, both batters, the partnership, the last wicket, the bowler's figures, this over and the DRS reviews each side has left. The scorecard has a tab for each innings, with the team band, batting (how out, runs, balls, fours, sixes, strike rate), extras and total, who's yet to bat, the fall of wickets and the bowling figures. The current batters, the top scorer and the best bowler are highlighted.
 
 **Pause → Statistics** has two pages, for any innings of the match:
@@ -230,6 +237,7 @@ src/game/
   ShotModel.js                  input -> shot, timing windows, suitability, edges, launch
   DeliverySim.js                one ball from run-up to dead ball: pads/LBW, fielding, throws, running
   FieldPlacements.js, Difficulty.js, MatchSim.js (engine <-> sim glue), SkipSim.js (auto-sim / skip ahead)
+  Presentation.js               between balls: when the field changes and which moment (if any) to show
   Stats.js                      partnerships and wagon wheels, worked out from an innings' ball log
   MatchController.js            the match you play: input profiles, cameras, HUD, replays, overlays
   NetsConfig.js, NetsSim.js, NetsController.js   net practice: bowler set-up, the net delivery, the session
@@ -240,7 +248,7 @@ src/ai/                         BattingAI, BowlingAI (deliveries, bowler choice,
 src/controls/                   Bindings, KeyboardControls, GamepadControls, InputManager
 src/scene/                      StadiumScene, NetArea (green practice nets), BallLook (stitched ball and wear), BatLook (bat stickers),
                                 Environment, PlayerModel, Animations, MatchView,
-                                CameraManager + CameraPoses, Textures, GeoBuilder, Renderer,
+                                CameraManager + CameraPoses, BreakDirector (between-ball shots and players), Textures, GeoBuilder, Renderer,
                                 GroundShader (outfield and pitch surface, creases), BallFX (ball trail, dust puffs),
                                 PhysicsDebug (developer overlay),
                                 CharacterGeometry (sculpted, skinned player meshes and kit),

@@ -221,17 +221,23 @@ export class PlayerModel {
     this.cap.visible = !on;
   }
 
-  /** Show a clip at a given time. Changing clip cross-fades from the last pose. */
+  /**
+   * Show a clip at a given time. Changing clip cross-fades from the last pose, each joint turning the short way
+   * round (a bowling arm that ended its action at 340° comes back through 360°, not backwards through 180°).
+   */
   play(name, t, dt = 0.016, blendDur = this.blendDur) {
     const clip = getClip(name);
+    let fresh = false;
     if (name !== this.clip) {
       copyPose(this.prevPose, this.pose);
       this.unshuffle(this.prevPose);
       this.clip = name;
       this.blend = 0;
       this.blendDur = blendDur;
+      fresh = true;
     }
     clip.sample(t, this.tmpPose);
+    if (fresh || this.blend === 0) nearestAngles(this.prevPose, this.tmpPose);
     this.clipT = t;
     if (this.batAim && this.batAim.clip === name) this.aimBat(this.tmpPose, t);
     if (this.blend < 1) {
@@ -241,6 +247,14 @@ export class PlayerModel {
     this.shuffleFeet(this.pose);
     this.applyLook(this.pose, dt);
     this.apply(this.pose);
+  }
+
+  /** Cross-fade from the pose shown now into whatever is played next (e.g. when a different system takes over). */
+  crossfade(dur = 0.3) {
+    copyPose(this.prevPose, this.pose);
+    this.unshuffle(this.prevPose);
+    this.blend = 0;
+    this.blendDur = dur;
   }
 
   /**
@@ -462,10 +476,13 @@ export class PlayerModel {
     this.groundFeet(p);
     // the ball sits in the right hand: when the pose says so, or whenever this player is holding it
     this.ball.visible = (p.ballHand === 'R' || this.holdingBall) && this.showBall !== false;
+    // A hand with an IK target (mostly) on it has let go of the bat: the bat is held in the other hand.
+    const wL = p.ikL ? (p.ikLw ?? 1) : 0, wR = p.ikR ? (p.ikRw ?? 1) : 0;
+    this.gripL = wL < 0.02; this.gripR = wR < 0.02;
     if (this.bat) {
       if (p.bat) {
         this.bat.visible = true;
-        const fit = this.fitBat(p.bat);
+        const fit = this.fitBat(p.bat, wL < 0.5, wR < 0.5);
         // out of the pads; in a shot not around the contact, where the swing is aimed at the ball
         if (this.padShape) {
           const shot = this.clip && this.clip.startsWith('shot_');
@@ -477,10 +494,10 @@ export class PlayerModel {
         this.solveHandsOnBat(p.poleL, p.poleR);
       } else this.bat.visible = false;
     }
-    if (p.ikR || p.ikL) {
+    if (wL > 0.001 || wR > 0.001) {
       this.root.updateMatrixWorld(true);
-      if (p.ikL) this.solveArm('L', this.root.localToWorld(new THREE.Vector3(...p.ikL)));
-      if (p.ikR) this.solveArm('R', this.root.localToWorld(new THREE.Vector3(...p.ikR)));
+      if (wL > 0.001) this.reachHand('L', p.ikL, wL, p.poleL);
+      if (wR > 0.001) this.reachHand('R', p.ikR, wR, p.poleR);
     }
     if (this.body) this.body.update();   // a worn model copies the finished pose
   }
@@ -499,10 +516,25 @@ export class PlayerModel {
   }
 
   /**
-   * Keep the bat within arm's reach: if a grip is further from its shoulder than the arm can stretch,
-   * slide the whole bat towards that shoulder (hands never float off the handle).
+   * Put a hand on a target (root space) with weight w: part way between where the arm's pose (or the bat) has
+   * it and the target, by turning the arm bones part of the way (pole: the elbow's direction, root space).
    */
-  fitBat(bat) {
+  reachHand(side, target, w, pole = null) {
+    const upper = this.b['arm' + side], fore = this.b['fore' + side];
+    const q0 = _q3.copy(upper.quaternion), q1 = _q4.copy(fore.quaternion);
+    this.solveArm(side, this.root.localToWorld(_v10.set(target[0], target[1], target[2])), pole);
+    if (w < 0.999) {
+      upper.quaternion.slerpQuaternions(q0, _q5.copy(upper.quaternion), w);
+      fore.quaternion.slerpQuaternions(q1, _q5.copy(fore.quaternion), w);
+      upper.updateMatrixWorld(true);
+    }
+  }
+
+  /**
+   * Keep the bat within arm's reach: if a grip is further from its shoulder than the arm can stretch,
+   * slide the whole bat towards that shoulder (hands never float off the handle). Only the hands holding it count.
+   */
+  fitBat(bat, holdL = true, holdR = true) {
     this.root.updateMatrixWorld(true);
     const reach = LIMB.upper + LIMB.fore + 0.075 - 0.012;
     const H = _f1.set(...bat.H), T = _f2.set(...bat.T);
@@ -510,6 +542,7 @@ export class PlayerModel {
     for (let it = 0; it < 3; it++) {
       let worst = 0;
       for (const [side, off] of [['L', 0.05], ['R', 0.15]]) {
+        if (side === 'L' ? !holdL : !holdR) continue;
         const sh = this.root.worldToLocal(this.b['arm' + side].getWorldPosition(_f4));
         const grip = _f5.copy(H).addScaledVector(a, -off);
         const d = grip.distanceTo(sh) - reach;
@@ -678,6 +711,15 @@ const DOWN = new THREE.Vector3(0, -1, 0);
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3(), _v5 = new THREE.Vector3();
 const _v6 = new THREE.Vector3(), _v7 = new THREE.Vector3(), _v8 = new THREE.Vector3(), _v9 = new THREE.Vector3();
 const _m1 = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _m3 = new THREE.Matrix4();
+const _q3 = new THREE.Quaternion(), _q4 = new THREE.Quaternion(), _q5 = new THREE.Quaternion(), _v10 = new THREE.Vector3();
+/** Turn each joint angle of `a` by whole turns to be within half a turn of `b` (so a blend from a to b takes the short way). */
+function nearestAngles(a, b) {
+  for (const k in a) {
+    const va = a[k], vb = b[k];
+    if (k === 'root' || !Array.isArray(va) || va.length !== 3 || !Array.isArray(vb)) continue;
+    for (let i = 0; i < 3; i++) va[i] -= 360 * Math.round((va[i] - vb[i]) / 360);
+  }
+}
 const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _qM = new THREE.Quaternion(), _qT = new THREE.Quaternion(), _qS = new THREE.Quaternion(), _qF = new THREE.Quaternion();
 const _e1 = new THREE.Euler();
 const _lk = new THREE.Vector3();

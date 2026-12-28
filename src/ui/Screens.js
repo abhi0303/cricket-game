@@ -432,6 +432,7 @@ export const MatchSetup = {
         <label>Bowling camera ${sel('bowlingCamera', BOWLING_VIEWS.map(v => [v.id, v.label]), normalizeBowlingView(s.bowlingCamera))}</label>
         <label>Running between wickets ${sel('assistRunning', [['false', 'Manual (I call the runs)'], ['true', 'Assisted (computer calls)']], String(s.assistRunning))}</label>
         <label>Replays after big moments ${sel('autoReplay', [['true', 'On'], ['false', 'Off']], String(s.autoReplay))}</label>
+        <label>Between-ball cinematics ${sel('cinematics', [['true', 'On'], ['false', 'Off (straight to the next ball)']], String(s.cinematics !== false))}</label>
         <label>Bowling aim marker ${sel('aimMarker', [['true', 'Show'], ['false', 'Hide (harder)']], String(s.aimMarker))}</label>
         <label>Graphics ${sel('quality', [['low', 'Low (fast)'], ['medium', 'Medium'], ['high', 'High (sharp shadows)']], s.quality)}</label>
         <label>Sound ${sel('sound', [['true', 'On'], ['false', 'Off']], String(s.sound))}</label>
@@ -456,7 +457,7 @@ export const MatchSetup = {
       // the format list mixes over counts with the Test option
       if (s.overs === 'test') { s.format = 'test'; s.overs = 20; } else { s.format = 'limited'; s.overs = Number(s.overs); }
       if (s.opponent === app.team.id) s.opponent = 'random';
-      for (const k of ['assistRunning', 'autoReplay', 'aimMarker', 'sound', 'freeHit']) s[k] = $('#' + k, root).value === 'true';
+      for (const k of ['assistRunning', 'autoReplay', 'cinematics', 'aimMarker', 'sound', 'freeHit']) s[k] = $('#' + k, root).value === 'true';
       s.volume = Number($('#volume', root).value);
       app.saveSettings();
     };

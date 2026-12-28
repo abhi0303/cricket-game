@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS = {
   assistRunning: false,
   aimMarker: true,
   autoReplay: true,
+  cinematics: true,       // between-ball presentation: field changes, player moments, new over and new batter
   hints: 'on',            // the button card under the field chart
   touch: 'auto',          // on-screen touch controls: 'auto' (phones, tablets, or once a finger is used), 'on', 'off'
 };

@@ -322,26 +322,31 @@ export class RiggedBody {
       }
       this.grip[side] = { local, s, len, curls };
     }
-    this.gripping = null;
+    this.gripping = {};
   }
 
-  /** Fingers curled round the handle (on) or open. */
-  setGrip(on) {
-    if (!this.grip || this.gripping === on) return;
-    this.gripping = on;
-    for (const g of Object.values(this.grip)) for (const c of g.curls) c.bone.quaternion.copy(on ? c.turned : c.rest);
+  /** Fingers curled round the handle or open, for each hand. */
+  setGrip(onL, onR = onL) {
+    if (!this.grip) return;
+    for (const [side, g] of Object.entries(this.grip)) {
+      const on = side === 'L' ? !!onL : !!onR;
+      if (this.gripping[side] === on) continue;
+      this.gripping[side] = on;
+      for (const c of g.curls) c.bone.quaternion.copy(on ? c.turned : c.rest);
+    }
   }
 
   /**
    * Hands on the bat: the palm against the handle (top hand in front of it, bottom hand behind), the knuckles along
    * it (little finger nearer the top), the fingers wrapped round; the arm reaches the wrist there.
    */
-  gripBat() {
+  gripBat(sides = { L: true, R: true }) {
     const m = this.model, bat = m.batAxisLocal;
     const S = m.root.getWorldScale(_s).x;
     const top = m.root.localToWorld(bat.h.clone()), axis = bat.y.clone().transformDirection(m.root.matrixWorld);   // towards the handle's top
     for (const [side, along] of [['L', 0.05], ['R', 0.15]]) {
       const g = this.grip[side];
+      if (!sides[side]) continue;
       if (!g) continue;
       const G = top.clone().addScaledVector(axis, -along * S);            // where this hand holds the handle
       // a batting grip: the top hand on the face side of the handle (the back of the hand to the bowler), the
@@ -426,13 +431,13 @@ export class RiggedBody {
     }
     // hands onto our hands (or gripping the bat), feet onto our feet, elbows and knees bending the same way
     const W = o => o.getWorldPosition(new THREE.Vector3());
+    // (a hand that has let go of the bat, e.g. to fix a glove or the helmet, follows our hand instead)
     const holding = !!this.grip && !!m.bat?.visible && !!m.batAxisLocal;
-    this.setGrip(holding);
-    if (holding) this.gripBat();
-    else {
-      this.reach(this.limbs.armL, W(m.b.handL), W(m.b.foreL), this.tq.handL);
-      this.reach(this.limbs.armR, W(m.b.handR), W(m.b.foreR), this.tq.handR);
-    }
+    const hold = { L: holding && m.gripL !== false, R: holding && m.gripR !== false };
+    this.setGrip(hold.L, hold.R);
+    if (hold.L || hold.R) this.gripBat(hold);
+    if (!hold.L) this.reach(this.limbs.armL, W(m.b.handL), W(m.b.foreL), this.tq.handL);
+    if (!hold.R) this.reach(this.limbs.armR, W(m.b.handR), W(m.b.foreR), this.tq.handR);
     this.reach(this.limbs.legL, W(m.b.footL), W(m.b.shinL), this.tq.footL);
     this.reach(this.limbs.legR, W(m.b.footR), W(m.b.shinR), this.tq.footR);
     this.container.updateMatrixWorld(true);
