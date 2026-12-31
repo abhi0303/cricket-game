@@ -31,14 +31,14 @@ export function statsHTML(engine, sel) {
   const i = Math.max(0, Math.min(inns.length - 1, sel.inn ?? inns.length - 1));
   const inn = inns[i];
   const s = engine.state;
-  const sub = `${esc(s.teams[0].short)} v ${esc(s.teams[1].short)}`;
+  const sub = `${esc(s.teams[0].short)} v ${esc(s.teams[1].short)} · ${engine.isTest ? `Test, day ${s.test?.day ?? 1} of ${engine.config.days}` : `${engine.config.overs}-over match`}`;
   const tab = (id, label) => `<button class="st-tab${sel.tab === id ? ' on' : ''}" data-ov="stTab" data-id="${id}" aria-pressed="${sel.tab === id}">${label}</button>`;
   const innTabs = inns.length > 1 ? `<div class="st-inns">${inns.map((x, k) => {
     const l = inningsLabel(engine, inns, k);
     return `<button class="st-inn${k === i ? ' on' : ''}" data-ov="stInn" data-id="${k}" aria-pressed="${k === i}"><b>${esc(l.short)}</b> ${l.label} <small>${x.runs}/${x.wickets}</small></button>`;
   }).join('')}</div>` : '';
   const body = !inn ? '<p class="muted">No innings yet.</p>' : sel.tab === 'wagon' ? wagonBody(engine, inn, sel.batter) : partnershipsBody(engine, inn);
-  return `<h2>Statistics <small>${sub}</small></h2>
+  return `<h2>Match statistics <small>${sub}</small></h2>
     <div class="st-bar"><div class="st-tabs">${tab('partnerships', 'Partnerships')}${tab('wagon', 'Wagon wheel')}</div>${innTabs}</div>
     ${inn ? teamHead(engine, inn, inningsLabel(engine, inns, i).label) : ''}
     <div class="st-body">${body}</div>
@@ -68,11 +68,11 @@ function partnershipsBody(engine, inn) {
       <span class="pt-a">${name(a)} <b>${p.runs[a]}</b><small>(${p.balls[a]})</small></span>
       <span class="pt-bars"><span class="pt-half l"><i style="width:${w(a)}"></i></span><span class="pt-half r"><i style="width:${w(b)}"></i></span></span>
       <span class="pt-b"><b>${p.runs[b]}</b><small>(${p.balls[b]})</small> ${name(b)}</span>
-      <span class="pt-tot"><b>${p.total}${p.unbroken ? '*' : ''}</b><small>(${p.legalBalls})</small></span>
+      <span class="pt-tot"><b>${p.total}${p.unbroken ? '*' : ''}</b><small>${p.legalBalls} ball${p.legalBalls === 1 ? '' : 's'}</small></span>
     </div>`;
   }).join('');
-  return `<div class="pt-list"><div class="pt-row pt-th"><span>Wkt</span><span class="pt-a">Batter</span><span></span><span class="pt-b">Batter</span><span class="pt-tot">Total</span></div>${rows}</div>
-    <p class="st-note">Runs (balls) for each batter; the total includes extras. * still together.</p>`;
+  return `<div class="pt-list"><div class="pt-row pt-th"><span>Wkt</span><span class="pt-a">Batter</span><span></span><span class="pt-b">Batter</span><span class="pt-tot">Stand</span></div>${rows}</div>
+    <p class="st-note">Runs (balls) for each batter. The stand includes extras, with its length in legal balls. * still together.</p>`;
 }
 
 function wagonBody(engine, inn, batterId) {
@@ -189,7 +189,7 @@ export function drawWagon(canvas, ww, { up = 1 } = {}) {
     const [px, py] = P(x * f, STUMPS_Z + (z - STUMPS_Z) * f);
     const n = ww.zones[zn.id];
     ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = w * 0.012;
-    ctx.font = `700 ${Math.round(w * 0.06)}px Rajdhani, system-ui, sans-serif`;
+    ctx.font = `800 ${Math.round(w * 0.055)}px Manrope, Inter, system-ui, sans-serif`;
     ctx.fillStyle = n && n === top ? '#ffc94a' : n ? '#ffffff' : 'rgba(255,255,255,0.45)';
     ctx.fillText(String(n), px, py - w * 0.016);
     ctx.font = `600 ${Math.round(w * 0.028)}px Inter, system-ui, sans-serif`;

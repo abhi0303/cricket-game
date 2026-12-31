@@ -288,7 +288,7 @@ export function renderOverlay(root, html, onClick) {
   root.classList.remove('hidden');
   root.onclick = e => { const b = e.target.closest('[data-ov]'); if (b) onClick(b.dataset.ov, b); };
   const first = root.querySelector('button:not([disabled])');
-  if (first) first.focus();
+  if (first) first.focus({ preventScroll: true });   // the card opens at its top; moving the focus later still scrolls
 }
 export function hideOverlay(root) { root.classList.add('hidden'); root.innerHTML = ''; root.onclick = null; }
 
@@ -533,11 +533,13 @@ function inningsCard(engine, inn, label) {
       <div class="sc-team"><b>${esc(team.name)}</b><span>${esc(label)}${status ? ` · ${status}` : ''}</span></div>
       <div class="sc-total"><b>${inn.runs}${inn.wickets < 10 ? `/${inn.wickets}` : ''}</b><span>${oversString(inn.legalBalls)}${inn.maxOvers ? ` / ${inn.maxOvers}` : ''} ov · RR ${rr}</span></div>
     </div>
-    <table class="sc-tab sc-bat"><thead><tr><th>Batter</th><th></th><th>R</th><th>B</th><th>4s</th><th>6s</th><th>SR</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="how">Yet to bat</td></tr>'}</tbody>
-      <tfoot><tr><td>Extras</td><td class="how">w ${e.wides} · nb ${e.noballs} · b ${e.byes} · lb ${e.legbyes}</td><td class="r">${totalExtras(inn)}</td><td colspan="4"></td></tr>
+    <div class="sc-sec">Batting</div>
+    <table class="sc-tab sc-bat"><thead><tr><th>Batter</th><th class="l">Dismissal</th><th>R</th><th>B</th><th>4s</th><th>6s</th><th>SR</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="how">Yet to bat</td></tr>'}</tbody>
+      <tfoot><tr><td>Extras</td><td class="how">Wides <b>${e.wides}</b> · No-balls <b>${e.noballs}</b> · Byes <b>${e.byes}</b> · Leg-byes <b>${e.legbyes}</b></td><td class="r">${totalExtras(inn)}</td><td colspan="4"></td></tr>
       <tr class="tot"><td>Total</td><td class="how">${oversString(inn.legalBalls)} overs · run rate ${rr}</td><td class="r">${inn.runs}/${inn.wickets}</td><td colspan="4"></td></tr></tfoot></table>
     ${yet.length ? `<div class="sc-line"><span class="lab">${live ? 'Yet to bat' : 'Did not bat'}</span>${yet.join(', ')}</div>` : ''}
     ${fow ? `<div class="sc-line sc-fow"><span class="lab">Fall of wickets</span>${fow}</div>` : ''}
+    <div class="sc-sec">Bowling</div>
     <table class="sc-tab sc-bowl"><thead><tr><th>Bowler</th><th>O</th><th>M</th><th>R</th><th>W</th><th>Econ</th><th>Wd</th><th>Nb</th></tr></thead><tbody>${brows}</tbody></table>`;
 }
 
