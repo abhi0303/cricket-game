@@ -135,16 +135,29 @@ body:has(#overlay:not(.hidden)) .toast:not(.replay) { top: 8px; padding: 8px 16p
 .tc-label { font: 800 10.5px var(--head); letter-spacing: 1.6px; text-transform: uppercase; color: var(--green); }
 .tc-arrow { flex: none; width: 36px; height: 46px; border-radius: 10px; border: 1px solid var(--line-2); background: #fff; color: var(--ink); font: 700 24px/1 var(--head); cursor: pointer; padding: 0; transition: background 0.12s, border-color 0.12s, color 0.12s; }
 .tc-arrow:hover, .tc-arrow:focus-visible { border-color: var(--green); color: var(--green); background: var(--green-lt); outline: none; }
-.menu-credits { margin-top: 6px; font-size: 11px; line-height: 1.45; color: var(--muted); max-width: 520px; }
-.menu-credits a { color: inherit; text-decoration: underline; text-decoration-color: rgba(23, 43, 53, 0.25); }
-.menu-credits a:hover { color: var(--green); }
-/* small laptops (about 1366×768 with the browser's bars): the whole menu still fits without scrolling */
-@media (max-height: 760px) {
+/* Credits (main menu → Credits): one row per 3D model */
+.panel.credits { width: min(760px, 100%); }
+.credits-list { list-style: none; margin: 0; padding: 0; }
+.credits-list li { display: grid; grid-template-columns: 92px 1fr; gap: 14px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line); }
+.credits-list li:first-child { border-top: 0; padding-top: 0; }
+.cr-what { font: 800 11.5px var(--head); letter-spacing: 1.4px; text-transform: uppercase; color: var(--green); background: var(--green-lt); border-radius: 999px; padding: 4px 10px; text-align: center; margin-top: 2px; }
+.cr-title { font: 700 15.5px var(--head); }
+.cr-by { font: 500 13.5px var(--body); color: var(--ink-2); margin-top: 2px; }
+.cr-note { font: 500 12.5px var(--body); color: var(--muted); margin-top: 3px; }
+.credits-list a { color: inherit; text-decoration: underline; text-decoration-color: rgba(23, 43, 53, 0.25); text-underline-offset: 2px; }
+.credits-list a:hover, .credits-list a:focus-visible { color: var(--green); text-decoration-color: currentColor; }
+.cr-foot { margin-top: 14px; font-size: 13px; }
+/* laptops (1280×800, 1366×768, with or without the browser's bars): the whole menu still fits without scrolling */
+@media (max-height: 860px) {
   .menu-wrap { gap: 11px; }
   .logo .l1 { font-size: 15px; letter-spacing: 7px; } .logo .l2 { font-size: 54px; } .logo .l2::after { margin-top: 9px; height: 5px; width: 60px; } .logo .l3 { margin-top: 9px; font-size: 11.5px; }
   .team-card { padding: 10px 12px; } .team-card img { width: 52px; height: 52px; } .tc-name { font-size: 19px; }
   .menu-list { gap: 6px; }
   .menu-list .btn { padding: 10px 16px; font-size: 16px; }
+}
+@media (max-height: 700px) {
+  .logo .l3 { display: none; }
+  .menu-list .btn { padding: 8px 16px; }
 }
 
 /* ---------------------------------------------------------- create team */

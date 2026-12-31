@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chartPoint, fieldCounts, chartColor } from '../src/ui/FieldMap.js';
 import { battingCam } from '../src/scene/CameraPoses.js';
+import { CREDITS, creditsListHTML } from '../src/ui/Credits.js';
 
 test('field chart turns with the camera: what is on the right of the screen is on the right of the chart', () => {
   const cx = 100, cy = 100, k = 1;
@@ -40,4 +41,16 @@ test('TV broadcast camera frames the shot like television', () => {
   assert.ok(keeper > 0 && keeper < striker, 'keeper in shot above the batter');
   assert.ok(crease > 0.75 && crease < 0.9, `bowler's crease just above the score strip (${crease.toFixed(2)})`);
   assert.ok(c.fov < 10 && c.pos[1] > 9, 'long lens from high up');
+});
+
+test('credits: every model names the work, its author and licence with links, and what was changed; the Credits screen lists them all', () => {
+  assert.ok(CREDITS.length >= 8);
+  for (const c of CREDITS) {
+    for (const k of ['what', 'title', 'author', 'license', 'changes']) assert.ok(c[k], `${c.title}: ${k}`);
+    for (const k of ['url', 'authorUrl', 'licenseUrl']) assert.match(c[k], /^https?:\/\//, `${c.title}: ${k}`);
+  }
+  const html = creditsListHTML();
+  assert.equal((html.match(/<li>/g) || []).length, CREDITS.length, 'one row per model');
+  for (const c of CREDITS) assert.ok(html.includes(c.author) && html.includes(c.url), c.title);
+  assert.equal((html.match(/target="_blank" rel="noopener"/g) || []).length, CREDITS.length * 3, 'links open the original in a new tab');
 });
