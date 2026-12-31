@@ -362,3 +362,249 @@ shot, not per frame.
    physics: the cut (20.3 mm clear) and the flick above.
 4. **The crease shuffle** eases frame by frame, so the feet, and with them the pad times, differ slightly by frame rate.
 5. **Allocations.** About 0.5 MB a search, all from the shared clip sampler and BatSweep.
+
+## P3A: contact calibration
+
+P3A makes the contact model agree with the sim before any physical launch is built on it. It changes no gameplay:
+the sim, its outcomes, the RNG, the ball's launch, the controls and the animations are as before. Each mode changes
+only what it says below.
+
+| Mode | Swing drawn with | Crease shuffle | BatContact |
+|---|---|---|---|
+| `legacy` (default) | Legacy aim | Legacy (per frame) | Not loaded |
+| `?batcontact=shadow` | Legacy aim | Legacy (per frame) | Records only (the uncalibrated baseline) |
+| `?batcontact=sync` | Calibrated aim (`ContactAim.js`) | Fixed tick (`CreaseShuffle.js`) | Records only |
+
+In every mode BatContact's pads now hang on the worn body's own shins, and its contact velocity uses a shorter step.
+Both changes affect only the records.
+
+| Module | What it holds |
+|---|---|
+| `src/game/ContactAim.js` | The calibrated aim (`planAim`): the ball's centre placed on the drawn bat's own surface for the outcome, the face turned to the ball when needed. `contactMatches` / `contactLabel` compare a contact with the sim's outcome |
+| `src/game/WornLegs.js` | `wornShin`: the worn body's leg solve (`RiggedBody.update` and `reach`), headless, so the pads hang where they are drawn |
+| `src/game/CreaseShuffle.js` | The crease shuffle on a fixed 1/240 s tick, and `freeze` (the feet's track through a shot, which BatSweep follows) |
+
+### Gameplay unchanged
+
+- `comparePoses.mjs`, P2 (61a0323) against P3A, legacy: 252 of 252 identical, 49,876,714 values.
+- With `?batcontact=shadow` (live part): 26 of 26 identical, 7,183,522 values.
+- The P0 fingerprints: 7 of 7 the same (`battingBaseline.mjs --check`).
+- `shadowLive.mjs` with `FLIGHTGUARD=1`: the outcome, runs, ball path and RNG digests are identical between legacy and sync
+  in 26 of 26 balls at 30, 60 and 144 fps.
+- `npm test`: 283 of 283 pass on Node v24.19.0 and v20.18.2.
+
+### 1 and 2. The cut and the flick
+
+The cause is the same for both. The legacy aim puts the ball's centre 50 mm in front of the bat's axis. That was set
+for the built-in bat, whose face is 12 mm in front of its axis. The 3D bat's face is 10.8 mm *behind* its axis, so at
+the sim's contact time the ball's surface is 24.8 mm off the drawn face. The bat meets it a few ms later, wherever
+the swing has carried it by then.
+
+- **The cut.** The face is going away from the ball at contact. By the time the bat gets there, the outside edge
+  meets the ball 4–5 ms early, or the ball passes under the blade. The calibrated aim turns the face about the bat's
+  long axis until the ball meets it within 30° of square (`CALIBRATED.squareDeg`). The turn is capped at 60°. A cut's
+  turn is about −52° to −58° (median magnitude 55.6°).
+- **The flick.** The ball comes in at an angle to the face, so the 25 mm gap turns a middle into an inside edge. The
+  face-aware target fixes this.
+- **Edges.** The legacy aim also moves the bat by fixed root-space offsets for an edge. Those are only across the face
+  while the face looks down the pitch. The calibrated aim puts each kind of edge on the edge itself, in the bat's own
+  frame (`EDGE_AIM`).
+
+**Calibration** (`contactCalibration.mjs`). The 7800 human-batted balls of the P0 grid. A contact matches when it is
+the kind of contact the sim decided: a clean hit on the middle or the face, each kind of edge on its own edge, a miss
+on no bat.
+
+| Sim's outcome (n) | Worn, legacy aim | Worn, calibrated | Built-in, legacy | Built-in, calibrated |
+|---|---|---|---|---|
+| Clean (3188) | 94.9% | 98.2% | 96.7% | 98.8% |
+| Inside edge (145) | 56.6% | 83.4% | 50.3% | 84.8% |
+| Leading edge (79) | 86.1% | 100% | 63.3% | 100% |
+| Outside edge, thick (126) | 65.9% | 96.0% | 38.1% | 98.4% |
+| Outside edge, thin (92) | 1.1% | 78.3% | 7.6% | 85.9% |
+| Top edge (144) | 25.0% | 91.0% | 19.4% | 88.2% |
+| Miss and leave (4026) | 100% | 100% | 100% | 100% |
+
+| Group | Worn, legacy | Worn, calibrated |
+|---|---|---|
+| Pace (3900) | 93.2% | 98.6% |
+| Spin (3900) | 94.6% | 98.3% |
+| Early (720) | 85.6% | 93.8% |
+| Good (1440) | 91.9% | 97.8% |
+| Late (720) | 88.3% | 98.3% |
+| Perfect (2880) | 94.0% | 98.9% |
+| Cut (600) | 88.2% | 97.8% |
+| Flick (600) | 93.5% | 97.8% |
+
+With the worn body every shot improves except defend-back (98.0% → 97.5%: low balls met on the toe). stepOut is the
+lowest, at 94.5%. With the built-in body every shot improves.
+
+**When and where the bat meets the ball** (matching contacts, worn body). The time is against the sim's contact; the
+position is the ball's centre in the bat's frame against the aim's target.
+
+| | Legacy aim | Calibrated |
+|---|---|---|
+| Time, p50 / p95 | 1.25 / 2.98 ms | 0.00 / 0.17 ms |
+| Position, p50 / p95 | 20.6 / 102 mm | 0.5 / 22.7 mm |
+
+**What still misses (120 of 7800, worn calibrated).**
+- Inside-edged cuts land on the outside edge, 5–10 ms early. A cut's swing cannot reach the inside edge.
+- Thin outside edges come out thick or as near misses: the blade cannot get there at that angle within the reach clamp.
+- Defensive back-foot blocks of low balls land on the toe.
+- A few high top edges miss by 26–32 mm.
+
+**In the running game** (60 fps, the same seeded balls in legacy and sync, stopped on the sim's contact frame and
+looked at from the off side, front-on and close up):
+- **The cut** (145 km/h): legacy draws the ball passing under the blade with a gap. Sync's turned blade meets it on
+  the face, and the body is unchanged. The turn reads as a roll of the wrists.
+- **A low flick** (the ball 0.10 m up): both bring the toe down to the ball. Sync leaves the batter more upright, less
+  over the ball.
+- **The front pad in line** (below) shows in both modes.
+
+### 3. Face profile and handle axis
+
+Bat frame: H the handle top, +y from the toe to the handle, +z the face, +x = y × z (the inside edge). Values are the
+collision shapes' supports in mm, against the bat's axis.
+
+| y (m from the handle top) | Model face | Model back | Model edges | Built-in face | Built-in back | Built-in edges |
+|---|---|---|---|---|---|---|
+| −0.30 | −3.7 | −42.5 | +52.2 / −53.1 | +15.0 | −31.5 | ±38.1 |
+| −0.40 | −7.8 | −53.0 | +52.2 / −53.1 | +12.0 | −38.9 | ±53.6 |
+| −0.50 | −10.0 | −64.9 | +52.2 / −53.1 | +12.0 | −50.1 | ±54.0 |
+| −0.60 | −10.9 | −74.0 | +52.2 / −53.1 | +12.0 | −58.3 | ±54.0 |
+| −0.70 | −9.8 | −66.5 | +52.2 / −53.1 | +12.0 | −56.4 | ±54.0 |
+| −0.80 | −5.0 | −41.2 | +52.2 / −53.1 | +12.0 | −45.7 | ±53.5 |
+
+- The model's face is curved and lies behind the axis along the whole blade. The built-in face is flat, 12 mm in front.
+- The model's handle leans 4.73° off the bat's y axis: its centre goes from −0.4 mm to −15.3 mm in z between
+  y −0.04 and −0.22. The hands hold the bat on the axis, so the drawn handle sits up to 15 mm behind the grip line.
+  This only matters for a ball on the handle.
+- Edges: +x is the inside edge, −x the outside edge, for both bats. The model is 0.9 mm wider on the outside.
+
+### 4. The pads
+
+P2 hung the pads on our own shins. The worn body's legs are its own length, so the drawn pads were up to 18.6 mm away.
+`WornLegs.wornShin` now does the worn leg solve headlessly from BatSweep's legs, and it keeps the shear from each
+thigh's slightly non-uniform scale. The values are in `WORN_RIG.fielder.legs`, measured by `capturePads.mjs`.
+
+`capturePads.mjs --check`, 10,920 shins (every stroke clip at 0.01 s, with and without aims):
+
+| | P2 | P3A |
+|---|---|---|
+| Shin bone position | up to 19 mm | 0.0020 mm |
+| Shin turn | a few degrees | 0.003° |
+| Pad box corners | 18.6 mm | 0.053 mm |
+
+`tests/wornLegs.test.js` checks 296 drawn samples (`tests/fixtures/worn-shins.json`): knee within 0.002 mm, shin within
+0.003°. Pad-first rates barely moved: worn legacy 28.7% (28.5% at P2), calibrated 27.9%.
+
+**Finding: the front pad is in the ball's line.** About 25% of clean hits meet a pad first, nearly always the front
+(left) pad.
+- How far the ball goes into the pad: median 39–40 mm, p95 64 mm.
+- How far ahead of the bat touch: median 3.8 ms, p95 19 ms.
+- At the bat touch, the ball's centre is 1–5 cm from the front pad's centre. For bat-first hits it is 9–23 cm away.
+- By shot: flick 63%, punch 48%, lofted 37%, cut 37%, straight drive 29%, pull 21%, cover drive 17%, defend 8.7%,
+  sweep 5.5%, hook 0%.
+
+The cause is the strokes' foot IK, which steps the front foot onto the ball's line. Only defensive blocks move a foot
+clear of its pad (`footFix`). This is not new: legacy draws the same thing, and it shows in the running game. It blocks
+a physical launch from those contacts until there is a policy for them.
+
+### 5. The crease shuffle and contact order
+
+The legacy shuffle is a per-frame state machine: its velocity smoothing is `min(1, dt·30)` and its steps start on frame
+times. So the feet, and with them the pad times, differ by frame rate. `CreaseShuffle` runs the same decisions on a
+fixed 1/240 s tick, with the guard interpolated between frames.
+- At the shot, `freeze` simulates the rest of the shuffle with the guard held.
+- The view draws from that frozen track, and BatSweep follows it.
+- A press back-dated by up to 0.1 s keeps the track.
+
+`tests/creaseShuffle.test.js`: the same feet at 30, 60, 120, 144 and 240 fps (within 1e-12 m), the steps on ticks,
+freeze equal to the view, and BatSweep following the track.
+
+**Live** (`shadowLive.mjs`, `FLIGHTGUARD=1`). The guard moves while the ball is in the air, on a track laid from the
+release, 26 balls per run.
+
+| Against 60 fps | Legacy shuffle (shadow) | Sync |
+|---|---|---|
+| Settled feet, 30 / 144 fps | 105 / 6.5 mm | 4.1 / 4.5 mm |
+| Bat contact time, 30 / 144 fps | within 0.002 / 0.001 ms | within 0.004 / 0.003 ms |
+| Pad time, 30 / 144 fps | up to 41.9 ms (the other pad) / 0.148 ms | within 0.067 / 0.090 ms |
+| Order flips, 30 / 144 fps | 0 / 1 | 0 / 1 |
+
+- The bat touch hardly depends on the feet: the aim solves the bat onto the ball. The legacy shuffle's frame-rate
+  dependence shows in the pads. At 30 fps one lofted ball meets the right pad 41.9 ms later instead of the left.
+- Each mode's one flip is a near tie:
+  - legacy (hook at −0.08, a miss): at 60 fps the right pad is touched, at 144 fps nothing is (the feet differ);
+  - sync (stepOut at −0.05): the bat touch is the same within 0.003 ms; at 144 fps the left pad grazes 0.06 ms before
+    it, and at 60 fps it just misses.
+- In sync, the view's feet equal the frozen track exactly (0 mm) every frame, and the shot's spec carries the same track.
+- The feet at contact agree within 5.8 mm across frame rates.
+- What is left comes from the sim releasing the ball on a frame. The release time differs by frame rate (3.1733 s at 30
+  and 60 fps against 3.1694 s at 144 fps), and the sim is outside P3A.
+
+### 6. Contact kinematics
+
+`contactKinematics.mjs`: P0 balls (seeds 1001–1008), timing errors −0.1 to 0.1, calibrated aim. 861 worn and 863
+built-in contacts. The reference is a central difference at h = 2e-6 s.
+
+| Quantity | Worn, 3D bat | Built-in |
+|---|---|---|
+| Bat-point velocity, BatContact (h 1e-5 s), p50 / p95 / max | 0.0001 / 0.003 / 0.012 m/s | 0.0004 / 0.003 / 0.12 m/s |
+| Same at P2's h 5e-4 s | 0.05 / 0.27 / 0.74 m/s | 0.05 / 0.29 / 1.59 m/s |
+| One rendered frame at 30 / 60 / 144 fps, p50 | 5.4 / 2.5 / 1.1 m/s | 5.6 / 2.6 / 1.2 m/s |
+| Mesh gap rate against vRel·n (mesh normal), p95 | 0.004 m/s | 0.011 m/s |
+| BatContact's vn against vRel·n (mesh normal), p95 / max | 0.08 / 2.1 m/s | 0.18 / 1.4 m/s |
+| Ball velocity against its path's slope, max | 0.016 m/s | 0.018 m/s |
+| Ball surface to the mesh at contact, p50 / p95 / max | 0.04 / 0.17 / 0.70 mm | 0.01 / 0.14 / 0.81 mm |
+| Normal against the mesh's, middle, p95 | 0.04° | 0.20° |
+| Normal against the mesh's, face / thick edge, p95 | 1.5° / 0.8° | 0.2° / 1.9° |
+
+- Contacts sit on the stroke's contact key, where the bat's acceleration jumps, so a difference across it is only
+  first order. The step is now 0.01 ms.
+- A rendered frame's velocity is off by 43% at the median at 60 fps, so a launch must use the bat's velocity at the
+  exact contact time.
+- Bat speed at the contact point is p50 7.4, p95 17–18 m/s. The ball relative to the bat is p50 27, p95 41 m/s.
+- The largest normal errors (12–17°, a few contacts) are on the toe, the face and the thick edge. The p95 is under 2°
+  in every zone except the 3D bat's toe (10 contacts).
+
+### Cost
+
+Both builds ran back to back on the same machine, which was not idle: an IDE was using a full core.
+
+| | P2 | P3A |
+|---|---|---|
+| `find`, worn, ball at the face (mean / p95) | 365–401 / 715–825 µs | 422–440 / 889–921 µs |
+| `find`, worn, ball down the pitch (mean) | 386–393 µs | 391–405 µs |
+| `find`, built-in | about 245 µs | about 245 µs |
+| Shadow prediction, 52 deliveries (mean / p95) | 623–632 µs / 1.51–1.55 ms | 711–735 µs / 1.72–1.81 ms |
+| Heap per worn search | 493 KB | 504 KB |
+| Calibration harness search, worn (p50 / p95) | — | 0.64 / 1.49 ms |
+| `planAim`, sync only, per shot (mean / p95) | — | 0.13 / 0.36 ms, about 240 KB |
+
+- The extra time is the worn leg solve (two per pose) and 2.6% more poses per search. Each runs once per shot, not per
+  frame.
+- `wornShin` and `feetAt` allocate nothing. (`Math.hypot` allocates in V8, so `WornLegs.js` uses square roots, as
+  three.js does.)
+- `freeze` allocates one track per shot.
+
+### Tools
+
+| Script | What it does |
+|---|---|
+| `contactCalibration.mjs` | The P0 grid through BatContact with the legacy and the calibrated aims, both bodies: matches, timing, position, pad first, cost (`--quick`, `--out`) |
+| `contactKinematics.mjs` | Contact velocities, normals and gaps against the meshes, and the face profile table (`--quick`) |
+| `capturePads.mjs` | Re-measures the worn legs and pads; `--check` compares the headless shins and pads with the drawn ones; `--check --fixture` rewrites `tests/fixtures/worn-shins.json` |
+| `shadowLive.mjs` | `FLIGHTGUARD=1`: the guard moves in flight; records the feet (sync: the frozen track) |
+
+### Known limits and open items
+
+1. **The front pad in line** (above): about 25% of clean hits are pad first. This needs a policy before P3B.
+2. **The release frame.** The sim releases on a frame, so contacts across frame rates are within about 0.1 ms, not
+   exact. A pad touch within about 1 ms of the bat is a tie for ordering.
+3. **The cut clip.** The calibrated aim turns the face up to 60°. Re-authoring the cut's contact key so the face
+   meets the ball would be the permanent fix.
+4. **Unreachable aims.** Inside-edged cuts, some thin outside edges and low back-foot blocks cannot be reached by the
+   swing within the reach clamp (120 of 7800).
+5. **Legacy keeps the old aim and shuffle.** Only sync draws the calibrated aim and the fixed-tick shuffle. Adopting
+   them in legacy would change what legacy draws, so it needs approval.
+6. **Low balls in sync** leave the batter more upright than legacy does.
