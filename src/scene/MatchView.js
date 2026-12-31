@@ -3,7 +3,9 @@
 // and records frames for instant replays. It never changes the simulation.
 import * as THREE from 'three';
 import { PlayerModel } from './PlayerModel.js';
-import { CONTACT_T, RELEASE_T, TAKE_CT, TRIGGER_LEAD, copyPose, emptyPose } from './Animations.js';
+import { CONTACT_T, RELEASE_T, TAKE_CT, TRIGGER_LEAD, BEATEN_AT, BEATEN_OF, copyPose, emptyPose } from './Animations.js';
+import { strikerGazeAt, gazeHold } from './Gaze.js';
+import { turnToward, shotClipTime } from './Motion.js';
 import { PITCH } from '../game/BallPhysics.js';
 import { lengthDef } from '../game/PhysicsConfig.js';
 import { BATTER_X, STANCE_Z } from '../game/ShotModel.js';
@@ -28,6 +30,11 @@ const SEAM_UP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 
 const WATCH_CLIPS = new Set(['ready', 'standField', 'crouch', 'umpire', 'waitBat', 'backUp', 'idle']);
 const _look = new THREE.Vector3();
 const _pose = {};
+const _gazeP = new THREE.Vector3(), _gazeAt = { at: 0, w: 0 };
+// Cross-fade (s) into each batting clip; others 0.3. The shot clips set their own (MatchView.onEvent).
+const BAT_BLEND = { trigger: 0.18, backlift: 0.12, diveBat: 0.12, runBat: 0.22, beatenFront: 0.2, beatenBack: 0.2, celebrateBat: 0.3 };
+/** Time constant (s) of a batter turning to a new facing. */
+const TURN_TAU = 0.07;
 
 const SHOT_CLIP = {
   defend: 'shot_defend', straightDrive: 'shot_straightDrive', coverDrive: 'shot_coverDrive', flick: 'shot_flick',
@@ -230,10 +237,13 @@ export class MatchView {
         const tContact = ev.tContact ?? ev.t + lead;
         let clip = SHOT_CLIP[ev.shotId] || 'shot_defend';
         if (ev.shotId === 'defend' && ev.foot === 'back') clip = 'shot_defendBack';
+        if (ev.stepOut && clip === 'shot_lofted') clip = 'shot_stepOut';   // the charge down the pitch, in the clip
         const rate = ev.shotId === 'leave' ? 1.6 : CONTACT_T / Math.max(0.03, tContact - ev.t);
         // the blend in from the backlift finishes well before contact, however late the shot was played
         const blend = Math.min(0.18, 0.4 * (tContact - ev.t) / (sim.deliveryScale || 1));
-        this.shotView = { clip, t0: ev.t, rate, blend, foot: ev.shotId === 'sweep' ? 'front' : ev.foot, stepOut: !!ev.stepOut, planned: !!ev.outcome };
+        // tEnd: when the eyes reach the point of contact (a leave: when the ball passes the bat)
+        const tEnd = ev.shotId === 'leave' ? (sim.tBallAtBatter ?? tContact) : tContact;
+        this.shotView = { clip, t0: ev.t, rate, blend, foot: ev.shotId === 'sweep' ? 'front' : ev.foot, stepOut: !!ev.stepOut, planned: !!ev.outcome, tEnd };
         this.aimStrikerShot(clip, tContact, !!ev.stepOut, ev.outcome, rate);
         break;
       }
@@ -278,12 +288,11 @@ export class MatchView {
     return null;
   }
 
-  /** Where the striker stands during a shot (fixed, so the body doesn't jump when the sim moves the runner). */
-  shotAnchorZ(ct) {
-    if (!this.shotView?.stepOut) return STANCE_Z;
-    const u = Math.min(1, ct / CONTACT_T);
-    return STANCE_Z + (7.95 - STANCE_Z) * u * u * (3 - 2 * u);
-  }
+  /**
+   * Where the striker's root stands during a shot: at the crease, however far the shot takes the body (the clips carry
+   * the stride and the charge down the pitch themselves, with the feet planted).
+   */
+  shotAnchorZ() { return STANCE_Z; }
 
   /**
    * Steer the striker's swing to where the ball will be at contact, for the outcome the sim has settled: the middle
@@ -292,8 +301,7 @@ export class MatchView {
   aimStrikerShot(clip, tContact, stepOut, outcome = null, rate = 1) {
     const m = this.strikerModel(), sim = this.sim;
     if (!m || clip === 'shot_leave' || sim.tRelease == null) { m?.setBatAim(null); return; }
-    const z = stepOut ? 7.95 : STANCE_Z;
-    m.setPosition(BATTER_X + (sim.guard || 0), z, Math.PI / 2);
+    m.setPosition(BATTER_X + (sim.guard || 0), this.shotAnchorZ(), Math.PI / 2);
     m.root.updateMatrixWorld(true);
     const ballAt = t => { const p = sim.plan.path.at(Math.max(0, t - sim.tRelease)).p; return m.root.worldToLocal(this.frame.localToWorld(new THREE.Vector3(p.x, p.y, p.z))); };
     const ball = ballAt(tContact);
@@ -420,9 +428,21 @@ export class MatchView {
     const p = this.actorPose(actor, v, t, _pose);
     const m = v.model;
     m.setShuffle(p.shuffle, t);
+    m.setGaze(p.gaze, p.gazeW);
     if (v.kind === 'umpire') m.root.visible = !this.hideUmpire;
     m.setLook(p.watch && this.lookAt ? this.lookAt : null);
-    m.setPosition(p.x, p.z, p.yaw);
+    // The batters turn (to run, at the end of a run, back to the crease) over a fraction of a second instead of in
+    // one frame; the sim's own facing is unchanged. A jump in position (a new ball) takes the new facing at once.
+    // When a batter's root moves to a new place as the clip changes (a shot played from the crease hands over to the
+    // sim's position: running, waiting down the pitch after a charge), the body stays where it is and blends across.
+    let yaw = p.yaw;
+    if ((v.kind === 'striker' || v.kind === 'nonStriker') && dt > 0) {
+      const r = m.root, jx = p.x - r.position.x, jz = p.z - r.position.z, jump = Math.hypot(jx, jz);
+      const rebase = m.clip && p.clip !== m.clip && jump > 0.02 && jump < 2.6;
+      if (rebase) m.rebase(jx, jz);
+      if (rebase || jump <= 1) yaw = turnToward(r.rotation.y, p.yaw, dt, TURN_TAU);
+    }
+    m.setPosition(p.x, p.z, yaw);
     m.play(p.clip, p.ct, Math.max(dt, 0.001), p.blend);
   }
 
@@ -432,7 +452,7 @@ export class MatchView {
    */
   actorPose(actor, v, t, out = {}) {
     const sim = this.sim;
-    let clip = 'idle', ct = actor.actionT || 0, x = actor.x, z = actor.z, yaw = actor.yaw ?? 0, blend, shuf = null;
+    let clip = 'idle', ct = actor.actionT || 0, x = actor.x, z = actor.z, yaw = actor.yaw ?? 0, blend, shuf = null, gaze = null;
     switch (v.kind) {
       case 'striker':
       case 'nonStriker': {
@@ -447,18 +467,23 @@ export class MatchView {
         else if (actor.action === 'dive') { clip = 'diveBat'; ct = actor.actionT; yaw = actor.yaw ?? 0; }
         else if (running) { clip = 'runBat'; yaw = actor.yaw ?? 0; ct = t; }
         else if (isStriker && this.shotView && (sim.phase === 'flight' || t - this.shotView.t0 < 2.4) && Math.abs(actor.z - 9) < 2.2) {
-          clip = this.shotView.clip; ct = (t - this.shotView.t0) * this.shotView.rate; yaw = Math.PI / 2; blend = this.shotView.blend;
-          if (clip === 'shot_leave') ct = Math.min(ct, 1);
-          // the clip moves the body itself (stride, weight transfer): keep the root where the shot started
-          x = gx; z = this.shotAnchorZ(ct); shuffle = true;
-          // played and missed: react once the swing has gone through
-          if (sim.shotResult?.result === 'miss' && clip !== 'shot_leave' && ct > 0.45) { clip = this.shotView.foot === 'front' ? 'beatenFront' : 'beatenBack'; ct = ct - 0.45; }
+          // timed to meet the ball at contact, then at a natural pace through the follow-through and the recovery
+          clip = this.shotView.clip; ct = shotClipTime(t - this.shotView.t0, this.shotView.rate, CONTACT_T); yaw = Math.PI / 2; blend = this.shotView.blend;
+          // the clip moves the body itself (stride, weight transfer, the charge): keep the root where the shot started
+          x = gx; z = this.shotAnchorZ(); shuffle = true;
+          // played and missed: react once the swing has gone through, on the same feet
+          const missed = sim.shotResult?.result === 'miss' && clip !== 'shot_leave';
+          if (missed && ct > BEATEN_AT) { clip = BEATEN_OF[clip] || 'beatenBack'; ct = ct - BEATEN_AT; blend = 0.1; }
+          gaze = this.ballGaze(t, this.shotView.tEnd ?? t, gazeHold(missed ? 'shot_leave' : this.shotView.clip));
         } else if (isStriker && actor.end === 'striker' && Math.abs(actor.z - 9) < 1.5) {
           // tapping the bat while the bowler runs in, the pick-up as he reaches the crease, the backlift at release
           const toRelease = sim.phase === 'runup' ? sim.releaseDelay - (t - sim.tRunStart) : Infinity;
           if (sim.phase === 'flight') { clip = 'backlift'; ct = t - (sim.tRelease ?? t); }
           else if (toRelease <= TRIGGER_LEAD) { clip = 'trigger'; ct = TRIGGER_LEAD - toRelease; }
           else { clip = 'stance'; ct = t; }
+          // eyes on the ball: in the bowler's hand as he runs in, then down the pitch (no shot: until it's past)
+          if (sim.phase === 'flight' && sim.tBallAtBatter != null) gaze = this.ballGaze(t, sim.tBallAtBatter, gazeHold(null));
+          else if (sim.phase === 'runup' || sim.phase === 'ready') gaze = this.bowlerBall();
           yaw = Math.PI / 2;
           x = gx; z = STANCE_Z; shuffle = true;
         } else {
@@ -468,6 +493,9 @@ export class MatchView {
           if (actor.end === 'striker' && !isStriker) { yaw = Math.PI / 2; clip = 'stance'; }
         }
         shuf = shuffle ? x - BATTER_X : null;
+        // cross-fade times into each batting clip (the shot's own blend can be a few hundredths of a second when it
+        // was played late, and must not carry over into what follows it)
+        if (blend == null) blend = BAT_BLEND[clip] ?? 0.3;
         break;
       }
       case 'bowler': {
@@ -526,7 +554,30 @@ export class MatchView {
     }
     out.clip = clip; out.ct = ct; out.x = x; out.z = z; out.yaw = yaw; out.blend = blend; out.shuffle = shuf;
     out.watch = WATCH_CLIPS.has(clip) && v.kind !== 'striker';
+    out.gaze = gaze; out.gazeW = gaze ? this.gazeW : 0;
     return out;
+  }
+
+  /**
+   * The striker's eyes on the delivery (world point, or null once they have let go; weight in this.gazeW): a little
+   * ahead of the ball on its path, settling on where it meets the bat (tEnd) and held there for `hold` (Gaze.js).
+   */
+  ballGaze(t, tEnd, hold) {
+    const sim = this.sim;
+    if (sim.tRelease == null || !sim.plan?.path) return null;
+    const g = strikerGazeAt(t, tEnd, hold, undefined, undefined, _gazeAt);
+    if (g.w <= 0) return null;
+    this.gazeW = g.w;
+    const p = sim.plan.path.at(Math.max(0, g.at - sim.tRelease)).p;
+    return this.frame.localToWorld(_gazeP.set(p.x, p.y, p.z));
+  }
+
+  /** The ball in the bowler's hand (world), for the striker to watch as he runs in. */
+  bowlerBall() {
+    const m = this.view.get(this.sim.bowler)?.model;
+    if (!m) return null;
+    this.gazeW = 1;
+    return m.ball.getWorldPosition(_gazeP);
   }
 
   /** Which way a fielder faces for a take and (for a dive) which side he goes, worked out once per take. */

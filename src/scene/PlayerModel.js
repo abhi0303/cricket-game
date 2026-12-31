@@ -4,13 +4,15 @@
 // where a clip puts them (strides, pivots, heel lifts), and the swing is steered onto the ball.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { getClip, emptyPose, copyPose, blendPose, JOINTS, CONTACT_T, SWEET, BAT_LEN, DEFENCE_AIM } from './Animations.js';
+import { getClip, emptyPose, copyPose, blendPose, JOINTS, CONTACT_T, SWEET, BAT_LEN, DEFENCE_AIM, ATTACK_AIM } from './Animations.js';
 import { jerseyBackTexture, emblemTexture } from './Textures.js';
 import { BONES, PARENT, OFFSET, LIMB, HIP_HEIGHT, buildBody, buildHelmet, buildCap, buildUmpireHat, buildBatHandle, buildBatBlade, shade } from './CharacterGeometry.js';
 import { ballMaterial, setBallEnvironment, registerBall } from './BallLook.js';
 import { loadBody, RiggedBody } from './RiggedBody.js';
 import { loadGear } from './GearModels.js';
 import { bladeMaterial, batBrandFor, setBatEnvironment } from './BatLook.js';
+import { GazeSpring, lookAngles, headTarget, unwrapYaw, limitTurn, HEAD_LIMITS } from './Gaze.js';
+import { ellipseDepth, clearTurn } from './BatGuard.js';
 
 const DEG = Math.PI / 180;
 // Side-steps when the striker shuffles across the crease: step time (s), foot lift (m), how far a foot may trail
@@ -267,14 +269,100 @@ export class PlayerModel {
     clip.sample(t, this.tmpPose);
     if (fresh || this.blend === 0) nearestAngles(this.prevPose, this.tmpPose);
     this.clipT = t;
-    if (this.batAim && this.batAim.clip === name) this.aimBat(this.tmpPose, t);
+    // a stroke is steered onto the ball; so is the beaten clip that follows it (its feet and body stay where they went)
+    if (this.batAim && (this.batAim.clip === name || ATTACK_AIM[this.batAim.clip]?.beaten === name)) this.aimBat(this.tmpPose, t, name);
     if (this.blend < 1) {
       this.blend = Math.min(1, this.blend + dt / Math.max(0.01, this.blendDur));
       blendPose(this.pose, this.prevPose, this.tmpPose, this.blend * this.blend * (3 - 2 * this.blend));
     } else copyPose(this.pose, this.tmpPose);
     this.shuffleFeet(this.pose);
     this.applyLook(this.pose, dt);
+    this.updateGaze(this.pose, dt);
+    this.guardDt = this.frameDt = dt;   // the bat guard and the head are smoothed over time on this path only
     this.apply(this.pose);
+    this.guardDt = this.frameDt = null;
+  }
+
+  /**
+   * Keep the eyes on a point (world space; the striker on the ball), with weight w 0..1. Call before each play():
+   * a frame without it lets the gaze go (eased out), so whatever drives the player next needn't know about it.
+   */
+  setGaze(target, w = 1) {
+    if (!target) { this.gazeOn = false; return; }
+    (this.gazeTarget || (this.gazeTarget = new THREE.Vector3())).copy(target);
+    this.gazeW = w;
+    this.gazeOn = true;
+  }
+
+  /** Smooth the gaze (Gaze.js: a critically damped spring on the direction of the eyes) and put it in the pose. */
+  updateGaze(p, dt) {
+    const g = this.gazeSpring || (this.gazeSpring = new GazeSpring());
+    let ang = null;
+    if (this.gazeOn) {
+      // from the eyes (where the last frame left the head) to the target, in root space
+      this.root.updateWorldMatrix(true, false);
+      _gz1.set(0, 0.09, 0.09).applyMatrix4(this.b.head.matrixWorld);
+      this.root.worldToLocal(_gz1);
+      this.root.worldToLocal(_gz2.copy(this.gazeTarget));
+      _gzE[0] = _gz1.x; _gzE[1] = _gz1.y; _gzE[2] = _gz1.z;
+      _gzT[0] = _gz2.x; _gzT[1] = _gz2.y; _gzT[2] = _gz2.z;
+      ang = lookAngles(_gzE, _gzT, g.live ? g.yaw.x : 90, _gzA);
+    }
+    this.gazeOn = false;
+    g.step(ang, this.gazeW ?? 1, dt);
+    if (g.w > 1e-3) {
+      const o = p.gaze || (p.gaze = [0, 0, 0]);
+      o[0] = g.yaw.x; o[1] = g.pitch.x; o[2] = g.w;
+    } else p.gaze = null;
+  }
+
+  /**
+   * Turn the neck and head so the eyes look along gaze [yaw°, pitch°, weight] (root space). The turn is measured from
+   * where the chest faces and kept within HEAD_LIMITS; the neck takes its share and the head the rest, and the head
+   * keeps the clip's roll (a yaw, then a pitch, from the clip's own head direction). The chest and arms don't move.
+   */
+  aimHead(gz) {
+    const b = this.b, w = Math.min(1, gz[2]);
+    const Qc = _gq1.copy(b.hips.quaternion).multiply(b.spine.quaternion).multiply(b.chest.quaternion);
+    const Qci = _gq2.copy(Qc).invert();
+    const Hc = _gq3.copy(b.neck.quaternion).multiply(b.head.quaternion);           // head, in the chest's frame
+    const fc = _gv1.set(0, 0, 1).applyQuaternion(Hc);
+    const y0 = Math.atan2(fc.x, fc.z) / DEG, p0 = Math.atan2(-fc.y, Math.hypot(fc.x, fc.z)) / DEG;
+    const gc = _gv2.set(Math.cos(gz[1] * DEG) * Math.sin(gz[0] * DEG), -Math.sin(gz[1] * DEG), Math.cos(gz[1] * DEG) * Math.cos(gz[0] * DEG)).applyQuaternion(Qci);
+    // the target from where the chest faces, continuous with last frame's (no flip as it passes behind), within the neck
+    const pT = Math.atan2(-gc.y, Math.hypot(gc.x, gc.z)) / DEG;
+    const yT = this.headYaw = unwrapYaw(Math.atan2(gc.x, gc.z) / DEG, this.headYaw, HEAD_LIMITS, pT);
+    let c = headTarget(y0, yT, pT, HEAD_LIMITS, _gzA);
+    // and no faster than a head turns: a target dropping straight under the eyes can swing its yaw in a frame
+    const dt = this.frameDt;
+    if (this.headAim && dt > 0) c = limitTurn(this.headAim, c, HEAD_LIMITS.rate * dt, this.headAim);
+    else if (this.headAim) { this.headAim[0] = c[0]; this.headAim[1] = c[1]; }
+    else this.headAim = [c[0], c[1]];
+    const dy = (c[0] - y0) * w, dp = (c[1] - p0) * w;
+    if (Math.abs(dy) + Math.abs(dp) < 0.05) return;
+    const inv0 = headTurn(_gq4, y0, p0).invert();
+    const s = HEAD_LIMITS.neck;
+    const dN = headTurn(_gq5, y0 + dy * s, p0 + dp * s).multiply(inv0);             // the neck's share, chest frame
+    const dH = headTurn(_gq6, y0 + dy, p0 + dp).multiply(inv0);                     // the whole turn
+    const Nc = _gq7.copy(dN).multiply(b.neck.quaternion);
+    b.neck.quaternion.copy(Nc);
+    b.head.quaternion.copy(Nc.invert()).multiply(dH.multiply(Hc));
+  }
+
+  /**
+   * The root is about to move by (dx, dz) world metres without the body moving (a shot played from the crease hands
+   * over to the sim's position for the batter): take the move out of the pose shown now, so the cross-fade into the
+   * next clip starts from where the body really is instead of jumping with the root.
+   */
+  rebase(dx, dz) {
+    const r = this.root, s = r.scale.x || 1, c = Math.cos(r.rotation.y), sn = Math.sin(r.rotation.y);
+    // world -> root axes (rotation about y), in root units
+    const lx = (dx * c - dz * sn) / s, lz = (dx * sn + dz * c) / s;
+    const p = this.pose;
+    p.root[0] -= lx; p.root[2] -= lz;
+    for (const k of ['ftL', 'ftR']) if (p[k]) { p[k][0] -= lx; p[k][1] -= lz; }
+    for (const k of ['ikL', 'ikR']) if (p[k]) { p[k][0] -= lx; p[k][2] -= lz; }
+    if (p.bat) for (const k of ['H', 'T']) { p.bat[k][0] -= lx; p.bat[k][2] -= lz; }
   }
 
   /** Cross-fade from the pose shown now into whatever is played next (e.g. when a different system takes over). */
@@ -485,13 +573,15 @@ export class PlayerModel {
     return out;
   }
 
-  aimBat(p, t) {
+  aimBat(p, t, name = this.batAim.clip) {
     const a = this.batAim;
     if (!p.bat) return;
     // A swing is steered only around contact (a Gaussian in clip time); a defensive block stays where it met the
     // ball, from the downswing until the batter recovers (DEFENCE_AIM), with the body and feet on the ball's line.
-    const def = DEFENCE_AIM[a.clip];
-    const g = def ? window01(t, def.hold) : Math.exp(-0.5 * ((t - a.t) / a.sigma) ** 2);
+    // The beaten clip after a stroke keeps the stroke's feet and body (ATTACK_AIM) but not its bat.
+    const def = DEFENCE_AIM[a.clip], atk = ATTACK_AIM[name];
+    const after = name !== a.clip;
+    const g = after ? 0 : def ? window01(t, def.hold) : Math.exp(-0.5 * ((t - a.t) / a.sigma) ** 2);
     if (def && a.high) {
       const k = a.high * g;
       layBack(p.bat, k, def.high);
@@ -501,7 +591,7 @@ export class PlayerModel {
       if (p.poleR) p.poleR = [p.poleR[0] * (1 - e), p.poleR[1] * (1 - e) - 0.2 * e, p.poleR[2] * (1 - e) + e];
     }
     let dx = a.d[0] * g, dy = a.d[1] * g, dz = a.d[2] * g;
-    if (a.miss && t > a.missT) {
+    if (a.miss && t > a.missT && !after) {
       const k = Math.min(1, (t - a.missT) / 0.05) * Math.exp(-0.5 * ((t - a.t) / (a.sigma * 1.6)) ** 2);
       dx += a.miss[0] * k; dy += a.miss[1] * k; dz += a.miss[2] * k;
     }
@@ -523,6 +613,21 @@ export class PlayerModel {
           ft[0] += (lim(a.d[0] * f.x) + fix[0]) * w;
           ft[1] += (lim(a.d[2] * f.z) + fix[1]) * w;
           if (a.high) ft[3] = Math.max(ft[3], a.high * def.high.toes * w);   // up on the toes to a rising ball
+        }
+      }
+    } else if (atk?.window) {
+      // a stroke: the stepping foot goes to the ball's line while it is in the air (and back with its recovery step),
+      // and the body goes with it and stays over it through the follow-through, so nothing slides on the grass
+      const lim = v => Math.max(-atk.max, Math.min(atk.max, v));
+      const wb = window01(t, atk.window), wd = a.d[2], wideD = Math.max(0, Math.abs(wd) - 0.35) * Math.sign(wd);
+      p.root[0] += a.d[0] * atk.body[0] * wb; p.root[1] += Math.min(0.03, dy * 0.45); p.root[2] += (wd * atk.body[1] + wideD * 0.5) * wb;
+      if (p.legIK > 0.001) {
+        for (const [side, f] of Object.entries(atk.feet)) {
+          const ft = p['ft' + side];
+          if (!ft) continue;
+          const w = window01(t, [...f.in, ...f.out]);
+          ft[0] += lim(a.d[0] * f.x) * w;
+          ft[1] += lim(a.d[2] * f.z) * w;
         }
       }
     } else {
@@ -565,6 +670,7 @@ export class PlayerModel {
       this.solveLeg('R', p.ftR, w);
     }
     this.groundFeet(p);
+    if (p.gaze && p.gaze[2] > 1e-3) this.aimHead(p.gaze); else { this.headYaw = null; this.headAim = null; }
     // the ball sits in the right hand: when the pose says so, or whenever this player is holding it
     this.ball.visible = !!(p.ballHand === 'R' || this.holdingBall) && this.showBall !== false;
     if (this.finger) this.finger.visible = p.point > 0;
@@ -575,16 +681,31 @@ export class PlayerModel {
       if (p.bat) {
         this.bat.visible = true;
         const fit = this.fitBat(p.bat, wL < 0.5, wR < 0.5);
-        // out of the pads; in a shot not around the contact, where the swing is aimed at the ball
-        if (this.padShape && ctx?.pads !== false) {
+        // out of the pads and the body; in a shot not around the contact, where the swing is aimed at the ball
+        let wBody = 0;
+        if (ctx?.pads !== false) {
           const clip = ctx ? ctx.clip : this.clip, ct = ctx ? ctx.t : this.clipT;
           const shot = clip && clip.startsWith('shot_');
           const w = shot ? Math.min(1, Math.max(0, (Math.abs((ct ?? 1) - CONTACT_T) - 0.05) / 0.1)) : 1;
-          if (w > 0) this.keepBatOffPads(fit, w);
+          if (w > 0 && this.padShape) this.keepBatOffPads(fit, w);
+          // the body: closer in to contact than the pads (the swing passes the arms and chest just before and after it)
+          const wb = shot ? Math.min(1, Math.max(0, (Math.abs((ct ?? 1) - CONTACT_T) - 0.012) / 0.03)) : 1;
+          wBody = this.body && this.bodyGuard !== false ? wb : 0;   // the volumes are fitted to the worn model
+          (this.guardAcc || (this.guardAcc = new THREE.Quaternion())).identity();
+          if (wBody > 0) {
+            // the bat before the guard turns it, and the point it turns about (between the hands)
+            const f0 = this.fit0 || (this.fit0 = { H: [0, 0, 0], T: [0, 0, 0], F: [0, 0, 1], piv: new THREE.Vector3() });
+            for (let i = 0; i < 3; i++) { f0.H[i] = fit.H[i]; f0.T[i] = fit.T[i]; f0.F[i] = fit.F[i]; }
+            _bH.fromArray(fit.H);
+            f0.piv.copy(_bH).addScaledVector(_ba.fromArray(fit.T).sub(_bH).normalize(), BODY_VOL.pivot);
+            this.keepBatOffBody(fit, wBody, false);
+          }
         }
         this.placeBat(fit);
         this.root.updateMatrixWorld(true);
         this.solveHandsOnBat(p.poleL, p.poleR);
+        this.batFit = wBody > 0 ? fit : null;   // the arms are checked once the worn body has them (below)
+        this.batW = wBody;
       } else this.bat.visible = false;
     }
     if (wL > 0.001 || wR > 0.001) {
@@ -592,7 +713,24 @@ export class PlayerModel {
       if (wL > 0.001) this.reachHand('L', p.ikL, wL, p.poleL);
       if (wR > 0.001) this.reachHand('R', p.ikR, wR, p.poleR);
     }
-    if (this.body) this.body.update();   // a worn model copies the finished pose
+    if (this.body) {
+      this.body.update();   // a worn model copies the finished pose
+      // and the blade out of its arms, where the worn arms really are (they reach the handle their own way): turning
+      // the bat moves the hands a little, so up to twice
+      const fit = this.batFit;
+      if (fit && this.bat?.visible && !(wL > 0.001 || wR > 0.001)) {
+        for (let i = 0; i < 2 && this.keepBatOffBody(fit, this.batW, true); i++) {
+          this.placeBat(fit);
+          this.root.updateMatrixWorld(true);
+          this.solveHandsOnBat(p.poleL, p.poleR);
+          this.body.update();
+        }
+        // While playing, the guard's turn eases in and out (time constant GUARD_TAU) instead of jumping from one frame
+        // to the next when the swing comes near the body; never near contact, where the bat must be on the ball.
+        if (this.guardDt != null) this.smoothGuard(fit, p, this.batW);
+      }
+      this.batFit = null;
+    }
   }
 
   /** Small proportion errors in the authored poses are corrected so the soles stay on the grass. */
@@ -734,6 +872,101 @@ export class PlayerModel {
   }
 
 
+  /**
+   * Keep the blade out of the body: the torso (an elliptical capsule along the spine), the helmet (a sphere) and, with
+   * arms, the upper arms and forearms (capsules), all fitted to the worn model (BODY_VOL). If the blade (toe to the
+   * shoulder of the blade, thickened) is inside one, the bat is turned about the point between the hands (so both
+   * hands stay on the handle and the swing keeps its shape) just far enough to clear it; weight w < 1 turns it part of
+   * the way. The bat is never just moved off the body. Returns whether the bat was turned.
+   */
+  keepBatOffBody(fit, w = 1, arms = false) {
+    const b = this.b, V = BODY_VOL;
+    this.root.updateMatrixWorld(true);
+    const toRoot = _bm.copy(this.root.matrixWorld).invert();
+    const pos = (o, out) => out.setFromMatrixPosition(o.matrixWorld).applyMatrix4(toRoot);
+    // the volumes, root space
+    pos(b.hips, _bv[0]); pos(b.neck, _bv[1]);
+    _bq.copy(this.root.getWorldQuaternion(_bq2).invert()).multiply(b.chest.getWorldQuaternion(_bq3));
+    _bx.set(1, 0, 0).applyQuaternion(_bq); _bz.set(0, 0, 1).applyQuaternion(_bq);
+    _bv[2].fromArray(V.helmetAt).applyMatrix4(b.head.matrixWorld).applyMatrix4(toRoot);
+    let nCaps = 0;
+    if (arms) for (const sd of ['L', 'R']) {
+      // the worn model's arm (shoulder, elbow, wrist) where it has been drawn, else ours
+      const [u, m, e] = this.body?.limbs?.['arm' + sd] || [b['arm' + sd], b['fore' + sd], b['hand' + sd]];
+      pos(u, _caps[nCaps].a); pos(m, _caps[nCaps].b); _caps[nCaps++].r = V.upper;
+      pos(m, _caps[nCaps].a); pos(e, _caps[nCaps].b); _caps[nCaps++].r = V.fore;
+    }
+    const br = arms ? V.bladeArm : V.blade;
+    const H = _bH.fromArray(fit.H), T0 = _bT.fromArray(fit.T);
+    const a = _ba.copy(H).sub(T0).normalize();
+    const piv = _bP.copy(H).addScaledVector(a, -V.pivot);
+    const F = _bF.fromArray(fit.F);
+    _bQ.identity();
+    let turned = false;
+    for (let it = 0; it < 5; it++) {
+      // the deepest blade sample inside any volume, and the way out of it
+      let worst = 1e-3;
+      // the middle of the blade's cross-section is behind the line of the handle (the face is flat, the back is bowed)
+      const zf = _bzf.copy(F).addScaledVector(a, -F.dot(a));
+      if (zf.lengthSq() > 1e-8) zf.normalize(); else zf.set(0, 0, 0);
+      for (let i = 0; i <= 11; i++) {
+        const q = _bs.copy(H).addScaledVector(a, -BAT_LEN + (BAT_LEN - V.from) * i / 11).addScaledVector(zf, -V.back);
+        // torso: elliptical about the spine (the chest's x and z axes), round over its ends
+        const d = segClosest(q, _bv[0], _bv[1], _bc), off = _bo.copy(q).sub(_bc);
+        if (d.u > 0 && d.u < 1) {
+          const e = ellipseDepth(off.dot(_bx), off.dot(_bz), V.torsoX + br, V.torsoZ + br, _ell);
+          if (e.depth > worst) { worst = e.depth; _bn.copy(_bx).multiplyScalar(e.nx).addScaledVector(_bz, e.nz); _bw.copy(q); }
+        } else {
+          const r = (V.torsoX + V.torsoZ) / 2 + br, len = off.length();
+          if (len < r && r - len > worst) { worst = r - len; _bn.copy(len > 1e-6 ? off.multiplyScalar(1 / len) : _bz); _bw.copy(q); }
+        }
+        // helmet
+        const hr = V.helmet + br, hd = q.distanceTo(_bv[2]);
+        if (hd < hr && hr - hd > worst) { worst = hr - hd; _bn.copy(q).sub(_bv[2]).multiplyScalar(1 / Math.max(1e-6, hd)); _bw.copy(q); }
+        // arms
+        for (let c = 0; c < nCaps; c++) {
+          const C = _caps[c], cd = segClosest(q, C.a, C.b, _bc).d, rr = C.r + br;
+          if (cd < rr && rr - cd > worst) { worst = rr - cd; _bn.copy(q).sub(_bc).multiplyScalar(1 / Math.max(1e-6, cd)); _bw.copy(q); }
+        }
+      }
+      if (worst <= 1e-3) break;
+      // turn about the grip so that point moves out along the normal by the depth: angle = depth / |r x n|
+      const r = _br.copy(_bw).sub(piv), k = _bk.crossVectors(r, _bn);
+      const rn = k.length();
+      const ang = clearTurn(worst, rn);
+      if (!ang) break;                            // pushed along the bat: turning can't help (and moving it isn't wanted)
+      _bq4.setFromAxisAngle(k.multiplyScalar(1 / rn), ang);
+      H.sub(piv).applyQuaternion(_bq4).add(piv);
+      a.applyQuaternion(_bq4);
+      F.applyQuaternion(_bq4);
+      _bQ.premultiply(_bq4);
+      turned = true;
+    }
+    if (!turned) return false;
+    // the turn (part of it for w < 1), from the bat as it was, about the grip
+    const q = w < 0.999 ? _bq4.identity().slerp(_bQ, w) : _bq4.copy(_bQ);
+    turnBat(fit, piv, q, this);
+    this.guardAcc.premultiply(q);
+    return true;
+  }
+
+  /** Ease the body guard's turn of the bat over time (see apply): re-place the bat if the eased turn differs. */
+  smoothGuard(fit, p, w) {
+    const g = this.guardQ || (this.guardQ = new THREE.Quaternion());
+    const k = 1 - Math.exp(-Math.max(0, this.guardDt) / GUARD_TAU);
+    g.slerp(this.guardAcc, k);
+    if (w < 1) g.slerp(this.guardAcc, 1 - w);     // towards contact the guard has no lag at all
+    if (Math.abs(g.dot(this.guardAcc)) > 0.99999) return;   // within about half a degree
+    const f0 = this.fit0;
+    for (let i = 0; i < 3; i++) { fit.H[i] = f0.H[i]; fit.T[i] = f0.T[i]; }
+    fit.F = f0.F;
+    turnBat(fit, f0.piv, g, this);
+    this.placeBat(fit);
+    this.root.updateMatrixWorld(true);
+    this.solveHandsOnBat(p.poleL, p.poleR);
+    this.body.update();
+  }
+
   placeBat({ H, T, F }) {
     const h = _v1.set(...H), t = _v2.set(...T);
     const y = _v3.copy(h).sub(t).normalize();
@@ -862,6 +1095,49 @@ function nearestAngles(a, b) {
 const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _qM = new THREE.Quaternion(), _qT = new THREE.Quaternion(), _qS = new THREE.Quaternion(), _qF = new THREE.Quaternion();
 const _e1 = new THREE.Euler();
 const _lk = new THREE.Vector3();
+/**
+ * The body the blade stays out of (root units, fitted to the worn model's mesh): the torso's half-width and half-depth
+ * about the spine, the helmet's radius and its centre in the head bone's frame, the upper arm and forearm radii, the
+ * blade's half-thickness (against the body, and against the arms where touching is fine), the turning point below the
+ * top of the handle (between the hands) and where the blade starts.
+ */
+const BODY_VOL = { torsoX: 0.17, torsoZ: 0.13, helmet: 0.152, helmetAt: [-0.016, 0.108, 0.044], upper: 0.068, fore: 0.052,
+  blade: 0.06, bladeArm: 0.06, back: 0.024, pivot: 0.1, from: 0.29 };
+const _bm = new THREE.Matrix4(), _bv = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+const [_bx, _bz, _bH, _bT, _ba, _bP, _bF, _bs, _bc, _bo, _bn, _bw, _br, _bk] = Array.from({ length: 14 }, () => new THREE.Vector3());
+const [_bq, _bq2, _bq3, _bq4, _bQ] = Array.from({ length: 5 }, () => new THREE.Quaternion());
+const _bzf = new THREE.Vector3();
+const _caps = Array.from({ length: 4 }, () => ({ a: new THREE.Vector3(), b: new THREE.Vector3(), r: 0 }));
+const _segOut = { u: 0, d: 0 }, _ell = { depth: 0, nx: 0, nz: 1 };
+/** How fast the body guard's turn of the bat follows what it needs (s). */
+const GUARD_TAU = 0.04;
+/** Turn a bat fit (H, T, F root space) by q about the point piv; the toe is kept out of the turf. */
+function turnBat(fit, piv, q, model) {
+  const H = _tH.fromArray(fit.H), a = _ta.copy(H).sub(_tT.fromArray(fit.T)).normalize();
+  H.sub(piv).applyQuaternion(q).add(piv);
+  a.applyQuaternion(q);
+  const toeY = H.y - a.y * BAT_LEN;
+  if (toeY < 0.012) H.y += 0.012 - toeY;
+  H.toArray(fit.H);
+  _tT.copy(H).addScaledVector(a, -BAT_LEN).toArray(fit.T);
+  fit.F = _tF.fromArray(fit.F).applyQuaternion(q).toArray(model._fitF || (model._fitF = [0, 0, 1]));
+}
+const _tH = new THREE.Vector3(), _ta = new THREE.Vector3(), _tT = new THREE.Vector3(), _tF = new THREE.Vector3();
+/** Closest point (into out) on segment AB to q; returns { u (0..1 along it), d (distance) } (shared object). */
+function segClosest(q, A, B, out) {
+  const abx = B.x - A.x, aby = B.y - A.y, abz = B.z - A.z, L2 = abx * abx + aby * aby + abz * abz;
+  let u = L2 > 1e-12 ? ((q.x - A.x) * abx + (q.y - A.y) * aby + (q.z - A.z) * abz) / L2 : 0;
+  u = u < 0 ? 0 : u > 1 ? 1 : u;
+  out.set(A.x + abx * u, A.y + aby * u, A.z + abz * u);
+  _segOut.u = u; _segOut.d = out.distanceTo(q);
+  return _segOut;
+}
+// gaze / aimHead
+const _gz1 = new THREE.Vector3(), _gz2 = new THREE.Vector3(), _gzE = [0, 0, 0], _gzT = [0, 0, 0], _gzA = [0, 0];
+const _gv1 = new THREE.Vector3(), _gv2 = new THREE.Vector3(), _gEu = new THREE.Euler();
+const [_gq1, _gq2, _gq3, _gq4, _gq5, _gq6, _gq7] = Array.from({ length: 7 }, () => new THREE.Quaternion());
+/** The head turned by yaw (about the chest's up) then pitch (deg, down > 0), as a rotation (into q). */
+function headTurn(q, yaw, pitch) { return q.setFromEuler(_gEu.set(pitch * DEG, yaw * DEG, 0, 'YXZ')); }
 const _pole = new THREE.Vector3();
 const _k1 = new THREE.Vector3(), _k2 = new THREE.Vector3(), _k3 = new THREE.Vector3(), _k4 = new THREE.Vector3(), _k5 = new THREE.Vector3();
 const _k6 = new THREE.Vector3(), _k7 = new THREE.Vector3(), _k8 = new THREE.Vector3(), _k9 = new THREE.Vector3(), _k10 = new THREE.Vector3();

@@ -13,8 +13,9 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const ease = t => t * t * (3 - 2 * t);
 
 export function emptyPose() {
-  // point: the umpire's index finger raised (the OUT signal; see PlayerModel)
-  const p = { root: [0, 0, 0], rootRot: [0, 0, 0], bat: null, ikL: null, ikR: null, ikLw: 1, ikRw: 1, ballHand: null, point: 0, legIK: 0, ftL: null, ftR: null, poleL: null, poleR: null };
+  // point: the umpire's index finger raised (the OUT signal; see PlayerModel). gaze: where the eyes are on the ball,
+  // [yaw°, pitch°, weight] in root space (PlayerModel.aimHead turns the neck and head to it), or null
+  const p = { root: [0, 0, 0], rootRot: [0, 0, 0], bat: null, ikL: null, ikR: null, ikLw: 1, ikRw: 1, ballHand: null, point: 0, legIK: 0, ftL: null, ftR: null, poleL: null, poleR: null, gaze: null };
   for (const j of JOINTS) p[j] = [0, 0, 0];
   return p;
 }
@@ -40,6 +41,8 @@ export function copyPose(dst, src) {
   dst.point = src.point || 0;
   dst.legIK = src.legIK || 0;
   for (const k of OPT) dst[k] = src[k] ? src[k].slice() : null;
+  if (src.gaze) { const g = dst.gaze && dst.gaze !== src.gaze ? dst.gaze : (dst.gaze = [0, 0, 0]); g[0] = src.gaze[0]; g[1] = src.gaze[1]; g[2] = src.gaze[2]; }
+  else dst.gaze = null;
   return dst;
 }
 
@@ -64,12 +67,19 @@ export function blendPose(out, a, b, t) {
   // IK fades in/out; targets are kept from whichever side has them
   out.legIK = lerp(a.legIK || 0, b.legIK || 0, t);
   for (const k of OPT) out[k] = a[k] && b[k] ? lerpN(a[k], b[k], t) : (a[k] || b[k]) ? (b[k] || a[k]).slice() : null;
+  // the gaze fades in or out with its weight when only one side has it
+  const ga = a.gaze, gb = b.gaze;
+  out.gaze = ga && gb ? [lerp(ga[0], gb[0], t), lerp(ga[1], gb[1], t), lerp(ga[2], gb[2], t)]
+    : ga ? [ga[0], ga[1], ga[2] * (1 - t)] : gb ? [gb[0], gb[1], gb[2] * t] : null;
   return out;
 }
 
 // A pose as one flat number vector (for spline interpolation). Foot targets carry a fifth value, the whole foot
 // lifted off the grass (a step), when a clip authors one.
 const FLAT_OPT = [['ftL', 5], ['ftR', 5], ['poleL', 3], ['poleR', 3]];
+// where the foot targets are in the flat vector (after the joints, root, rootRot, legIK and the bat)
+const FOOT_AT = JOINTS.length * 3 + 7 + 9;
+const FOOT_FLAT = c => c >= FOOT_AT && c < FOOT_AT + 10;
 const ZERO_BAT = { H: [0, 0, 0], T: [0, 0, 0], F: [0, 0, 1] };
 function flatten(p) {
   const a = [];
@@ -119,7 +129,10 @@ function keyed(dur, keys, { loop = false, basePose = base(), spline = false } = 
     tans = flats.map((f, k) => {
       if (k === 0 || k === flats.length - 1) return f.map(() => 0);
       const dt = full[k + 1][0] - full[k - 1][0];
-      return f.map((_, c) => (flats[k + 1][c] - flats[k - 1][c]) / dt);
+      return f.map((_, c) => FOOT_FLAT(c)
+        // foot targets: monotone (no overshoot), so a foot that is the same at two keys stays put between them
+        ? monoTangent(flats[k - 1][c], flats[k][c], flats[k + 1][c], full[k][0] - full[k - 1][0], full[k + 1][0] - full[k][0])
+        : (flats[k + 1][c] - flats[k - 1][c]) / dt);
     });
   }
   return {
@@ -141,6 +154,86 @@ function keyed(dur, keys, { loop = false, basePose = base(), spline = false } = 
       return copyPose(out, full[full.length - 1][1]);
     },
   };
+}
+
+/**
+ * Tangent at the middle of three keys (values a, b, c; gaps h0, h1) that keeps a cubic from overshooting them
+ * (Fritsch-Butland): flat at a turning point or a held value, a weighted harmonic mean of the two slopes otherwise.
+ */
+function monoTangent(a, b, c, h0, h1) {
+  const d0 = (b - a) / h0, d1 = (c - b) / h1;
+  if (d0 * d1 <= 0) return 0;
+  return 3 * (h0 + h1) / ((2 * h1 + h0) / d0 + (h1 + 2 * h0) / d1);
+}
+
+/**
+ * Foot targets on their own clock: keys [time, ftL, ftR] (FT values). Each value moves on a monotone cubic between
+ * keys, so a foot that is the same at two keys doesn't move at all between them (planted), and a step starts and ends
+ * at rest. Steps are authored with the lift (5th value) up while the foot travels: a foot only moves over the grass
+ * while it is off it. steps(side) gives each foot's steps as [start, end] (clip times).
+ */
+function footTrack(keys) {
+  const T = keys.map(k => k[0]);
+  const vals = [1, 2].map(i => keys.map(k => { const f = k[i]; return [f[0], f[1], f[2], f[3] || 0, f[4] || 0]; }));
+  const tans = vals.map(v => v.map((_, k) => [0, 1, 2, 3, 4].map(c => (k === 0 || k === v.length - 1) ? 0
+    : monoTangent(v[k - 1][c], v[k][c], v[k + 1][c], T[k] - T[k - 1], T[k + 1] - T[k]))));
+  const write = (out, name, v, m, i, u, h) => {
+    const f = out[name] && out[name] !== v[i] ? out[name] : (out[name] = [0, 0, 0, 0, 0]);
+    if (u == null) { for (let c = 0; c < 5; c++) f[c] = v[i][c]; }
+    else {
+      const u2 = u * u, u3 = u2 * u, h00 = 2 * u3 - 3 * u2 + 1, h10 = (u3 - 2 * u2 + u) * h, h01 = -2 * u3 + 3 * u2, h11 = (u3 - u2) * h;
+      for (let c = 0; c < 5; c++) f[c] = h00 * v[i][c] + h10 * m[i][c] + h01 * v[i + 1][c] + h11 * m[i + 1][c];
+    }
+    f[3] = Math.max(0, f[3]);
+    if (f[4] > 1e-4) { f.length = 5; } else f.length = 4;
+  };
+  return {
+    keys,
+    sample(t, out) {
+      const n = T.length;
+      let i = 0;
+      if (t <= T[0]) i = -1; else if (t >= T[n - 1]) i = -2; else while (i < n - 2 && t > T[i + 1]) i++;
+      for (let s = 0; s < 2; s++) {
+        const name = s ? 'ftR' : 'ftL', v = vals[s], m = tans[s];
+        if (i === -1) write(out, name, v, m, 0);
+        else if (i === -2) write(out, name, v, m, n - 1);
+        else { const h = T[i + 1] - T[i]; write(out, name, v, m, i, (t - T[i]) / h, h); }
+      }
+      out.legIK = 1;
+      return out;
+    },
+    /** The foot's steps: from the last key it is still before it moves to the key where it is down again. */
+    steps(side) {
+      const v = vals[side === 'L' ? 0 : 1], out = [];
+      let start = null;
+      for (let k = 1; k < v.length; k++) {
+        const moved = Math.hypot(v[k][0] - v[k - 1][0], v[k][1] - v[k - 1][1]) > 1e-6;
+        if (moved && start == null) start = T[k - 1];
+        if (!moved && start != null) { out.push([start, T[k - 1]]); start = null; }
+      }
+      if (start != null) out.push([start, T[v.length - 1]]);
+      return out;
+    },
+  };
+}
+
+/** A monotone cubic through [time, value] keys (flat before the first and after the last): a function of time. */
+function monoCurve(keys) {
+  const T = keys.map(k => k[0]), V = keys.map(k => k[1]), n = keys.length;
+  const M = V.map((_, k) => (k === 0 || k === n - 1) ? 0 : monoTangent(V[k - 1], V[k], V[k + 1], T[k] - T[k - 1], T[k + 1] - T[k]));
+  return t => {
+    if (t <= T[0]) return V[0];
+    if (t >= T[n - 1]) return V[n - 1];
+    let i = 0;
+    while (t > T[i + 1]) i++;
+    const h = T[i + 1] - T[i], u = (t - T[i]) / h, u2 = u * u, u3 = u2 * u;
+    return (2 * u3 - 3 * u2 + 1) * V[i] + (u3 - 2 * u2 + u) * h * M[i] + (-2 * u3 + 3 * u2) * V[i + 1] + (u3 - u2) * h * M[i + 1];
+  };
+}
+
+/** A clip whose feet follow their own track (footTrack) instead of its keys. */
+function withFeet(clip, feet) {
+  return { dur: clip.dur, loop: false, feet, sample(t, out) { clip.sample(t, out); feet.sample(Math.min(t, clip.dur), out); return out; } };
 }
 
 /** Procedural clip from a function (t, out) */
@@ -248,57 +341,198 @@ export const CONTACT_T = 0.2;
 /** How long before the release the batter starts picking the bat up (s). */
 export const TRIGGER_LEAD = 0.75;
 
+// ---- footwork and recovery for the strokes
+// Every stroke's feet are a footTrack: a foot lifts, travels and lands (planted) before contact, stays planted
+// through the follow-through, and after it the batter walks back into the guard (one foot, then the other) and
+// settles: every shot clip ends in GUARD, the pose the waiting stance starts from.
+const mix3 = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+const SHOT_END = 2.0;   // when the attacking strokes are back in the guard (clip time)
+// the bat carried back to the guard: up in front of the body, then down beside the front pad
+const CARRY = [
+  BAT([0.36, 1.06, 0.33], [0.28, 1, 0.02], [1, 0, 0.25]),
+  BAT([0.18, 0.94, 0.34], [0.18, 1, -0.06], [0.95, 0, 0.4]),
+  BAT([0.04, 0.86, 0.34], [0.15, 1, -0.1], [0.88, 0, 0.48]),
+];
+/**
+ * Body keys from a stroke's finish `fin` (held until t0) back to GUARD at t0 + 1: the weight comes back and the body
+ * comes up as the bat is carried down (while the feet step back: recoverFeet), then down into the guard. `at`: where
+ * the guard is along +x (0, or further down the pitch after charging).
+ */
+function recoveryKeys(fin, t0, { at = 0, dur = 1 } = {}) {
+  const g = { ...GUARD, root: [GUARD.root[0] + at, GUARD.root[1], GUARD.root[2]] };
+  const shift = (b, d = at) => ({ H: [b.H[0] + d, b.H[1], b.H[2]], T: [b.T[0] + d, b.T[1], b.T[2]], F: b.F.slice() });
+  // the carried bat goes with the body (authored for the body in the guard)
+  const body = (u, k) => {
+    const root = mix3(fin.root, g.root, u);
+    return { ...fin, root, hips: mix3(fin.hips, g.hips, u), torso: mix3(fin.torso, g.torso, u), head: mix3(fin.head, g.head, u),
+      bat: shift(CARRY[k], root[0] - GUARD.root[0]), poleL: [0.85, -0.45, 0.25], poleR: [-0.35, -1, 0.15] };
+  };
+  const k = dur;
+  // a finish with the bat up over the shoulder (toe above the hands): first the bat comes forward over the top, toe up
+  // in front of the face, not back down through the body; then it is carried down in front
+  const over = fin.bat && fin.bat.T[1] > fin.bat.H[1] + 0.15;
+  const r1 = mix3(fin.root, g.root, 0.2);
+  const H1 = [r1[0] + 0.46, 1.2, 0.42];
+  const lift = { ...body(0.2, 0), bat: BAT(H1, [-0.42, -0.9, -0.1], [0.2, -0.1, 1]), poleL: [0.9, 0.1, 0.4], poleR: [-0.2, -0.9, 0.5] };
+  // then down in front through the horizontal, toe towards the bowler (a turn in steps, not a flip)
+  const r2 = mix3(fin.root, g.root, 0.32);
+  const level = { ...body(0.32, 0), bat: BAT([r2[0] + 0.44, 1.12, 0.4], [-1, -0.1, -0.12], [0.1, 1, 0.3]), poleL: [0.9, -0.2, 0.4], poleR: [-0.2, -1, 0.4] };
+  // and on down, toe forward and down, before it hangs below the hands (no 100° turn in a tenth of a second)
+  const r3 = mix3(fin.root, g.root, 0.37);
+  const tilt = { ...body(0.37, 0), bat: BAT([r3[0] + 0.43, 1.09, 0.38], [-0.62, 0.78, -0.06], [0.75, 0.6, 0.3]), poleL: [0.88, -0.32, 0.33], poleR: [-0.28, -1, 0.28] };
+  // a finish wrapped round the front shoulder (hands on the leg side of the face: flick, pull, hook): the hands lead,
+  // out in front of the face on that side with the bat still leaning back, before it comes up and across (not up
+  // under the chin with the blade through the visor)
+  const wrap = over && fin.bat.H[2] < 0.15;
+  let fwd = null;
+  if (wrap) {
+    const r0 = mix3(fin.root, g.root, 0.1), u = nrm([fin.bat.T[0] - fin.bat.H[0], fin.bat.T[1] - fin.bat.H[1], fin.bat.T[2] - fin.bat.H[2]]);
+    const v = nrm([u[0], u[1] + 0.6, u[2]]);
+    fwd = { ...body(0.1, 0), bat: BAT([r0[0] + 0.38, Math.min(fin.bat.H[1], 1.4), fin.bat.H[2] + 0.06], [-v[0], -v[1], -v[2]], fin.bat.F),
+      poleL: fin.poleL || lift.poleL, poleR: fin.poleR || lift.poleR };
+  }
+  return [
+    ...(wrap ? [[t0 + 0.13 * k, fwd], [t0 + 0.24 * k, lift], [t0 + 0.33 * k, level], [t0 + 0.41 * k, tilt]]
+      : over ? [[t0 + 0.2 * k, lift], [t0 + 0.31 * k, level], [t0 + 0.39 * k, tilt]] : []),
+    [t0 + (over ? 0.48 : 0.22) * k, body(0.42, 0)],
+    [t0 + 0.56 * k, body(0.7, 1)],
+    [t0 + 0.7 * k, body(0.9, 2)],
+    [t0 + 0.86 * k, { ...g, root: [g.root[0], g.root[1] + 0.012, g.root[2]], bat: shift(GUARD.bat) }],
+    [t0 + 1.0 * k, { ...g, bat: shift(GUARD.bat) }],
+  ];
+}
+/**
+ * Foot keys from where a stroke left the feet (L, R planted at t0) back to the guard: `first` foot lifts, travels and
+ * lands on its mark, then the other; a foot already on its mark only settles its heel. Lift grows with the step.
+ */
+function recoverFeet(L, R, t0, { first = 'L', at = 0, dur = 1 } = {}) {
+  const gL = FT(GUARD.ftL[0] + at, GUARD.ftL[1], GUARD.ftL[2]), gR = FT(GUARD.ftR[0] + at, GUARD.ftR[1], GUARD.ftR[2]);
+  const cur = { L: L.slice(), R: R.slice() }, goal = { L: gL, R: gR };
+  const keys = [];
+  const push = t => keys.push([t, cur.L.slice(), cur.R.slice()]);
+  const k = dur;
+  const order = first === 'L' ? ['L', 'R'] : ['R', 'L'];
+  let t = t0 + 0.12 * k;
+  // weight off the first foot: its heel comes up
+  cur[order[0]] = FT(cur[order[0]][0], cur[order[0]][1], cur[order[0]][2], Math.max(cur[order[0]][3] || 0, 0.025));
+  push(t);
+  for (const side of order) {
+    const f = cur[side], g = goal[side], d = Math.hypot(g[0] - f[0], g[1] - f[1]);
+    if (d < 0.01) { cur[side] = g.slice(); t += 0.1 * k; push(t); continue; }
+    const len = Math.min(0.2, 0.09 + d * 0.16) * k;
+    cur[side] = FT((f[0] + g[0]) / 2, (f[1] + g[1]) / 2, (f[2] + g[2]) / 2, 0.02, Math.min(0.085, 0.035 + d * 0.07));
+    push(t + len * 0.5);
+    cur[side] = g.slice();
+    t += len;
+    push(t);
+    t += 0.04 * k;
+  }
+  push(Math.max(t, t0 + 0.8 * k));
+  return keys;
+}
+/** A step for a footTrack: from `from` (planted) to `to`, lifted `lift` m half way; returns the in-air key. */
+const midStep = (from, to, lift, yawK = 0.5) => FT(from[0] + (to[0] - from[0]) * 0.5, from[1] + (to[1] - from[1]) * 0.5,
+  from[2] + (to[2] - from[2]) * yawK, 0.02, lift);
+const L0 = BACKLIFT.ftL, R0 = BACKLIFT.ftR;
+
 /**
  * Front-foot stroke: stride in, head over the ball, bat down in a vertical arc, through the line and up into a
- * high finish. dir turns the swing plane towards the off side (+) or leg side (-).
+ * high finish, then back into the guard. dir turns the swing plane towards the off side (+) or leg side (-).
+ * The front foot lifts as the backlift peaks, goes out to the pitch of the ball and is down (planted) before the bat
+ * arrives; the back foot stays where it is, its heel coming up and the foot turning on its toes as the weight goes
+ * through. The weight comes forward onto a bent front knee, the hips and shoulders turn into the shot.
  */
 function frontShot({ dir = 0, stride = FT(0.7, 0.15, 32), sweet = [0.8, 0.3, 0.38], axis = [0.02, 1, -0.05], face = [1, 0.05, 0.05],
   contactBody = {}, finishBody = {}, through = null, top = null }) {
   const R = b => rotBat(b, dir);
   const landing = {
-    ...BACKLIFT, ftL: FT(stride[0] * 0.75, stride[1] * 0.8, stride[2] * 0.8, 0.07), ftR: FT(-0.23, 0.06, 2, 0.02),
+    ...BACKLIFT, ftL: FT(stride[0], stride[1], stride[2]), ftR: R0,
     root: [0.16, -0.11, 0.03], hips: [0, 8, 0], torso: [25, 6, -10], head: [-8, 70, -10],
-    bat: R(BAT([0.2, 1.1, 0.28], [0.78, -0.62, 0.02])), poleL: rotV([1, 0.1, 0.3], dir), poleR: [-0.6, -0.8, 0.1],
+    // the downswing comes down outside the bottom arm, only starting to turn towards the shot's line
+    // the bottom elbow drops down under the hands (not back along the blade)
+    bat: rotBat(BAT([0.2, 1.1, 0.34], [0.78, -0.6, -0.14]), dir * 0.35), poleL: rotV([1, 0.1, 0.3], dir * 0.35), poleR: [-0.1, -1, 0.25],
   };
   const contact = {
-    ...landing, ftL: stride, ftR: FT(-0.22, 0.05, 12, 0.05),
-    root: [0.42, -0.18, 0.06], hips: [0, 14, 0], torso: [36, 4, -20], head: [16, 58, -14],
+    ...landing, root: [0.42, -0.18, 0.06], hips: [0, 14, 0], torso: [36, 4, -20], head: [16, 58, -14],
     bat: BATS(sweet, axis, face), poleL: [1, 0.6, 0.15], poleR: [-0.2, -1, 0.35], ...contactBody,
   };
   const thru = {
-    ...contact, ftR: FT(-0.2, 0.05, 20, 0.07), root: [0.44, -0.16, 0.06], torso: [30, 10, -18], head: [8, 54, -12],
+    ...contact, root: [0.44, -0.16, 0.06], torso: [30, 10, -18], head: [8, 54, -12],
     bat: through || R(BAT([0.88, 1.2, 0.33], [-0.6, -0.8, 0.02])), poleL: rotV([1, 0.4, 0.3], dir), poleR: rotV([0.3, -0.8, 0.5], dir),
   };
   const high = {
-    ...thru, ftR: FT(-0.17, 0.05, 28, 0.09), root: [0.42, -0.12, 0.05], hips: [0, 20, 0], torso: [16, 20, -12], head: [-6, 46, -6],
+    ...thru, root: [0.42, -0.12, 0.05], hips: [0, 20, 0], torso: [16, 20, -12], head: [-6, 46, -6],
     bat: top || R(BAT([0.58, 1.58, 0.3], [0.68, -0.68, 0.22])), poleL: rotV([1, 0.2, 0.3], dir), poleR: rotV([0.6, -0.5, 0.6], dir), ...finishBody,
   };
-  const relax = { ...high, ftR: FT(-0.17, 0.05, 22, 0.05), root: [0.36, -0.11, 0.04], torso: [20, 14, -8], head: [-10, 52, -4], bat: R(BAT([0.5, 1.02, 0.3], [0.25, 1, 0.05])), poleL: [0.8, -0.5, 0.2], poleR: [-0.3, -1, 0.2] };
-  return keyed(1.6, [[0, BACKLIFT], [0.1, landing], [CONTACT_T, contact], [0.3, thru], [0.48, high], [0.95, high], [1.6, relax]], { spline: true });
+  const t0 = 0.95;
+  const body = keyed(SHOT_END, [[0, BACKLIFT], [0.1, landing], [CONTACT_T, contact], [0.3, thru], [0.48, high], [t0, high], ...recoveryKeys(high, t0)], { spline: true });
+  const st = FT(stride[0], stride[1], stride[2]);
+  const Rk = (yaw, heel) => FT(R0[0], R0[1], yaw, heel);
+  const feet = footTrack([
+    [0, L0, R0],
+    [0.035, FT(L0[0], L0[1], L0[2], 0.03), R0],                                  // weight forward: the front heel comes up
+    [0.075, midStep(L0, st, 0.075, 0.6), Rk(0, 0.01)],                             // the front foot in the air
+    [0.135, st, Rk(4, 0.025)],                                                     // down, planted before contact
+    [CONTACT_T, st, Rk(12, 0.05)],                                                 // the back heel up, turning on the toes
+    [0.3, st, Rk(20, 0.07)],
+    [0.48, st, Rk(28, 0.09)],
+    [t0, st, Rk(26, 0.08)],
+    ...recoverFeet(st, Rk(14, 0.03), t0 + 0.05),
+  ]);
+  return withFeet(body, feet);
 }
 
-// Back-foot base: back foot goes back and across, front foot slides back to it.
+// Back-foot base: the back foot goes back and across, the front foot comes back towards it.
 const BACKFOOT = { ftR: FT(-0.32, 0.2, -2), ftL: FT(0.1, 0.08, 14, 0.03), root: [-0.13, -0.05, 0.1], hips: [0, 6, 0], torso: [12, 8, -2], head: [-4, 72, -4] };
+/** Back-foot feet: the back foot steps back and across first (down by bDown), then the front foot comes back to it. */
+function backFeet(R1, L1, { bDown = 0.1, fUp = 0.11, fDown = 0.18, t0 = 1.0, follow = null } = {}) {
+  return footTrack([
+    [0, L0, R0],
+    [bDown * 0.45, L0, midStep(R0, R1, 0.065, 0.6)],
+    [bDown, L0, R1],
+    [fUp, L0, R1],
+    [(fUp + fDown) / 2, midStep(L0, L1, 0.045, 0.6), R1],
+    [fDown, L1, R1],
+    ...(follow ? follow.map(([t, l, r]) => [t, l || L1, r || R1]) : []),
+    [t0, follow?.length ? (follow[follow.length - 1][1] || L1) : L1, follow?.length ? (follow[follow.length - 1][2] || R1) : R1],
+    ...recoverFeet(follow?.length ? (follow[follow.length - 1][1] || L1) : L1, follow?.length ? (follow[follow.length - 1][2] || R1) : R1, t0 + 0.05),
+  ]);
+}
 function backShot({ sweet = [-0.06, 0.72, 0.42], axis = [0.14, 1, -0.02], face = [1, 0, 0.05], body = {}, follow, followBody = {} }) {
-  const move = { ...BACKLIFT, ...BACKFOOT, ftR: FT(-0.3, 0.17, -2, 0.04), ftL: FT(0.15, 0.06, 13, 0.04), root: [-0.1, -0.04, 0.07], bat: BAT([-0.02, 1.25, 0.3], [0.6, -0.75, 0.1]) };
+  const move = { ...BACKLIFT, ...BACKFOOT, root: [-0.1, -0.04, 0.07], bat: BAT([0.0, 1.25, 0.38], [0.6, -0.75, -0.1]), poleR: [-0.15, -1, 0.25] };
   const contact = { ...BACKLIFT, ...BACKFOOT, bat: BATS(sweet, axis, face), poleL: [1, 0.7, 0.1], poleR: [-0.3, -1, 0.3], ...body };
   const end = { ...contact, ...followBody, bat: follow };
-  return keyed(1.6, [[0, BACKLIFT], [0.1, move], [CONTACT_T, contact], [0.34, { ...end, bat: { H: follow.H.map((v, i) => (v + contact.bat.H[i]) / 2), T: follow.T.map((v, i) => (v + contact.bat.T[i]) / 2), F: follow.F } }], [0.5, end], [1.0, end], [1.6, { ...end, torso: [18, 8, -2], head: [-10, 72, -4], bat: BAT([0.08, 0.98, 0.3], [0.15, 1, 0]) }]], { spline: true });
+  const t0 = 1.0;
+  const clip = keyed(SHOT_END, [[0, BACKLIFT], [0.1, move], [CONTACT_T, contact],
+    [0.34, { ...end, bat: { H: follow.H.map((v, i) => (v + contact.bat.H[i]) / 2), T: follow.T.map((v, i) => (v + contact.bat.T[i]) / 2), F: follow.F } }],
+    [0.5, end], [t0, end], ...recoveryKeys(end, t0)], { spline: true });
+  return withFeet(clip, backFeet(BACKFOOT.ftR, BACKFOOT.ftL, { t0 }));
 }
 
 /** Pull/hook: back and across, turn the hips, roll the bat over the ball and finish over the front shoulder. */
 function pullShot({ high = false }) {
   const h = high ? 0.32 : 0;
   const feet = { ftR: FT(-0.42, 0.16, 30), ftL: FT(0.06, -0.04, 45, 0.05) };
-  const move = { ...BACKLIFT, ...feet, ftL: FT(0.12, 0.02, 25, 0.06), root: [-0.2, -0.04, 0.06], hips: [0, 20, 0], torso: [10, 10, 0], head: [-8, 72, -4],
+  const move = { ...BACKLIFT, ...feet, root: [-0.2, -0.04, 0.06], hips: [0, 20, 0], torso: [10, 10, 0], head: [-8, 72, -4],
     bat: BAT([-0.18, 1.35 + h * 0.5, 0.28], [0.35, -0.75, -0.55]), poleL: [1, -0.2, 0.2], poleR: [-0.6, -0.6, -0.4] };
   const contact = { ...move, ...feet, root: [-0.3, -0.05, 0.06], hips: [0, 55, 0], torso: [high ? -2 : 6, 30, 6], head: [high ? -22 : -10, 22, 0],
     bat: BATS([-0.06, 1.12 + h, 0.34], [-0.28, -0.12, -1], [0.8, -0.15, -0.55]), poleL: [0.2, -1, -0.4], poleR: [0.1, -1, 0.5] };
   const thru = { ...contact, root: [-0.3, -0.04, 0.04], hips: [0, 85, 0], torso: [high ? -4 : 4, 50, 6], head: [high ? -20 : -8, 0, 0],
     bat: BAT([-0.2, 1.2 + h, -0.22], [0.55, 0.05, 0.85]), poleL: [-0.4, -0.6, -0.6], poleR: [0.7, -0.6, 0.2] };
-  const finish = { ...thru, ftR: FT(-0.4, 0.16, 60, 0.06), hips: [0, 100, 0], torso: [high ? -6 : 2, 60, 6], head: [high ? -16 : -6, -10, 0],
+  // half way through: the bat sweeps across in front of the body, toe towards the bowler
+  const across = { ...contact, root: [-0.3, -0.045, 0.05], hips: [0, 70, 0], torso: [high ? -3 : 5, 40, 6], head: [high ? -21 : -9, 11, 0],
+    bat: BAT([-0.18, 1.14 + h, -0.12], [-0.92, 0.04, 0.38], [0.2, -0.1, -1]), poleL: [-0.1, -0.85, -0.5], poleR: [0.45, -0.85, 0.35] };
+  const finish = { ...thru, hips: [0, 100, 0], torso: [high ? -6 : 2, 60, 6], head: [high ? -16 : -6, -10, 0],
     bat: BAT([-0.3, 1.45 + h * 0.6, -0.12], [0.45, -0.55, 0.7]), poleL: [-0.5, 0.2, -0.8], poleR: [0.8, -0.2, 0.4] };
-  return keyed(1.6, [[0, BACKLIFT], [0.1, move], [CONTACT_T, contact], [0.3, thru], [0.48, finish], [1.0, finish], [1.6, { ...finish, hips: [0, 70, 0], torso: [6, 40, 4], bat: BAT([-0.25, 1.05, 0.0], [0.3, 1, 0.2]) }]], { spline: true });
+  // the body unwinds from the pivot before the walk back (the hips can't come round 100 degrees in one step)
+  const unwind = { ...finish, hips: [0, 62, 0], torso: [4, 38, 4], head: [-8, 30, -2] };
+  const t0 = 1.1;
+  const clip = keyed(SHOT_END + 0.1, [[0, BACKLIFT], [0.1, move], [CONTACT_T, contact], [0.25, across], [0.31, thru], [0.48, finish], [0.85, finish], [t0, unwind],
+    ...recoveryKeys(unwind, t0)], { spline: true });
+  // the back foot steps back and across and turns as the hips go round (on its toes), the front foot comes back to leg
+  const R1 = feet.ftR, L1 = feet.ftL;
+  return withFeet(clip, backFeet(R1, L1, { bDown: 0.09, fUp: 0.1, fDown: 0.17, t0,
+    follow: [[0.3, null, FT(R1[0], R1[1], 45, 0.03)], [0.48, null, FT(R1[0], R1[1], 60, 0.06)], [0.85, null, FT(R1[0], R1[1], 60, 0.06)], [1.0, null, FT(R1[0], R1[1], 40, 0.03)]] }));
 }
 
 // ---------------------------------------------------------------- defence
@@ -355,8 +589,16 @@ function forwardDefence() {
     bat: BAT([0.32, 0.92, 0.34], [0.1, 1, -0.12], [0.9, 0, 0.45]), poleL: [0.9, -0.4, 0.25], poleR: [-0.4, -1, 0.15],
   };
   const down = { ...GUARD, ftL: FT(0.21, 0.04, 14), root: [-0.01, -0.165, -0.07] };
-  return keyed(1.7, [[0, BACKLIFT], [0.06, stride], [0.1, swing], [0.14, land], [CONTACT_T - 0.03, arrive], [CONTACT_T, contact], [0.28, give],
+  const clip = keyed(1.7, [[0, BACKLIFT], [0.06, stride], [0.1, swing], [0.14, land], [CONTACT_T - 0.03, arrive], [CONTACT_T, contact], [0.28, give],
     [0.95, hold], [1.08, rise], [1.22, stepBack], [1.36, down], [1.7, GUARD]], { spline: true });
+  // the feet: the front foot steps out and is down before the bat arrives; the back foot stays where it is (its heel
+  // up, turning on its toes) until the front foot is back, then steps up to its mark
+  const Rk = (yaw, heel) => FT(R0[0], R0[1], yaw, heel), gL = GUARD.ftL, gR = GUARD.ftR;
+  return withFeet(clip, footTrack([
+    [0, L0, R0], [0.06, stride.ftL, Rk(4, 0.02)], [0.1, swing.ftL, Rk(8, 0.03)], [0.14, land.ftL, Rk(12, 0.04)], [CONTACT_T, land.ftL, Rk(20, 0.07)],
+    [0.95, land.ftL, Rk(20, 0.07)], [1.08, land.ftL, Rk(10, 0.03)], [1.22, stepBack.ftL, Rk(4, 0.01)], [1.36, gL, R0],
+    [1.44, gL, midStep(R0, gR, 0.035)], [1.54, gL, gR], [1.7, gL, gR],
+  ]));
 }
 
 // Back-foot defence: the ball is met level with the body, the bat straight and still under the eyes, on the line of
@@ -401,8 +643,16 @@ function backDefence() {
     hips: [4, 6, 0], torso: [25, 9, -3], head: [-18, 72, -4], bat: BAT([0.02, 0.88, 0.34], [0.14, 1, -0.12], [0.85, 0, 0.5]),
     poleL: [0.9, -0.6, 0.25], poleR: [-0.4, -1, 0.15],
   };
-  return keyed(1.7, [[0, BACKLIFT], [0.07, move], [0.1, swing], [0.14, plant], [CONTACT_T - 0.03, arrive], [CONTACT_T, contact], [0.28, give],
+  const clip = keyed(1.7, [[0, BACKLIFT], [0.07, move], [0.1, swing], [0.14, plant], [CONTACT_T - 0.03, arrive], [CONTACT_T, contact], [0.28, give],
     [0.95, hold], [1.1, frontFwd], [1.26, backBack], [1.42, { ...GUARD, root: [-0.03, -0.165, -0.07] }], [1.7, GUARD]], { spline: true });
+  // the feet: back foot back and across (in the air), then the front foot comes back to it (in the air) and lands
+  // before contact; to recover the front foot steps forward, then the back foot steps up to its mark
+  const P = plant.ftR, C = contact.ftL;
+  return withFeet(clip, footTrack([
+    [0, L0, R0], [0.06, L0, move.ftR], [0.1, FT(L0[0], L0[1], 18, 0.05), swing.ftR], [0.14, FT(0.07, 0.06, 28, 0.05, 0.045), P],
+    [CONTACT_T, C, P], [0.95, C, P], [1.1, frontFwd.ftL, P], [1.26, backBack.ftL, FT(-0.3, 0.1, -2, 0.02, 0.06)],
+    [1.42, backBack.ftL, GUARD.ftR], [1.7, GUARD.ftL, GUARD.ftR],
+  ]));
 }
 
 /**
@@ -440,13 +690,16 @@ const SHOT_CLIPS = {
     follow: BAT([0.3, 1.3, 0.52], [-0.45, 0.7, -0.4]), followBody: { torso: [14, 18, -6], poleL: [1, 0.6, 0.3], poleR: [0.2, -1, 0.5] } }),
   cut: (() => {
     const feet = { ftR: FT(-0.26, 0.34, 20), ftL: FT(0.16, 0.2, 32, 0.05) };
-    const up = { ...BACKLIFT, ...feet, ftR: FT(-0.26, 0.28, 10, 0.03), root: [-0.06, -0.04, 0.14], torso: [12, 0, 4], head: [-6, 70, 0],
+    const up = { ...BACKLIFT, ...feet, root: [-0.06, -0.04, 0.14], torso: [12, 0, 4], head: [-6, 70, 0],
       bat: BAT([-0.02, 1.52, 0.3], [0.25, -0.85, -0.45]), poleL: [0.6, 0.2, 0.8], poleR: [-0.8, -0.2, 0.3] };
     const contact = { ...up, ...feet, root: [-0.1, -0.1, 0.18], hips: [0, 0, 0], torso: [24, -12, 8], head: [6, 64, 4],
       bat: BATS([-0.1, 0.9, 0.86], [-0.62, 0.32, -0.72], [0.55, -0.45, 0.7]), poleL: [0.3, -0.6, 0.8], poleR: [-0.7, -0.7, 0.2] };
     const thru = { ...contact, torso: [22, -24, 8], bat: BAT([-0.3, 0.98, 0.42], [0.25, 0.2, -1]), poleL: [0, -0.5, 1], poleR: [-0.9, -0.4, 0] };
     const finish = { ...thru, torso: [16, -22, 6], head: [-4, 60, 0], bat: BAT([-0.25, 1.3, 0.35], [0.1, -0.7, -0.7]), poleL: [0.2, 0.2, 1], poleR: [-1, -0.2, 0.2] };
-    return keyed(1.6, [[0, BACKLIFT], [0.1, up], [CONTACT_T, contact], [0.3, thru], [0.48, finish], [1.0, finish], [1.6, { ...finish, torso: [12, -6, 2], bat: BAT([-0.05, 0.95, 0.35], [0.15, 1, 0]) }]], { spline: true });
+    const t0 = 1.0;
+    const clip = keyed(SHOT_END, [[0, BACKLIFT], [0.1, up], [CONTACT_T, contact], [0.3, thru], [0.48, finish], [t0, finish], ...recoveryKeys(finish, t0)], { spline: true });
+    // the back foot goes back and across to the line of the ball, the front foot follows it across
+    return withFeet(clip, backFeet(FT(-0.26, 0.34, 20), FT(0.16, 0.2, 32, 0.05), { bDown: 0.1, fUp: 0.11, fDown: 0.18, t0 }));
   })(),
   pull: pullShot({}),
   hook: pullShot({ high: true }),
@@ -456,34 +709,180 @@ const SHOT_CLIPS = {
     finishBody: { torso: [8, 28, -12], head: [-14, 40, -6] } }),
   sweep: (() => {
     // down on the back knee, front leg bent, bat swept horizontally across the line
-    const legs = { ftL: FT(0.66, 0.22, 25), ftR: FT(-0.28, 0.06, -10, 0.12) };
-    const down = { ...BACKLIFT, ...legs, ftL: FT(0.5, 0.18, 20, 0.05), root: [0.15, -0.3, 0.06], torso: [34, 10, -8], head: [8, 66, -6],
+    const legs = { ftL: FT(0.66, 0.22, 25), ftR: FT(R0[0], R0[1], -10, 0.12) };
+    const down = { ...BACKLIFT, ...legs, root: [0.15, -0.3, 0.06], torso: [34, 10, -8], head: [8, 66, -6],
       bat: BAT([0.2, 0.95, 0.4], [0.35, 0.1, -0.9]), poleL: [1, 0, 0.3], poleR: [-0.5, -0.5, 0.5] };
     const contact = { ...down, ...legs, root: [0.34, -0.5, 0.08], hips: [0, 10, 0], torso: [44, 20, -12], head: [18, 56, -10],
       bat: BATS([0.92, 0.18, 0.4], [-0.55, 0.3, -0.75], [0.85, 0.1, -0.5]), poleL: [0.6, 0.5, -0.3], poleR: [0, -1, 0.5] };
     const thru = { ...contact, torso: [38, 40, -6], head: [12, 30, -6], bat: BAT([0.45, 0.6, -0.15], [0.45, 0.2, 0.85]), poleL: [0.6, 0.5, -0.6], poleR: [0.6, -0.6, 0.4] };
     const finish = { ...thru, torso: [30, 50, -6], bat: BAT([0.25, 0.9, -0.3], [0.45, -0.5, 0.75]) };
-    return keyed(1.6, [[0, BACKLIFT], [0.1, down], [CONTACT_T, contact], [0.3, thru], [0.5, finish], [1.1, finish], [1.6, { ...finish, root: [0.2, -0.3, 0.06], torso: [24, 20, -6], bat: BAT([0.3, 0.9, 0.2], [0.3, 1, 0]) }]], { spline: true });
+    // up off the knee before walking back
+    const rise = { ...finish, root: [0.3, -0.24, 0.06], torso: [26, 24, -6], head: [0, 50, -6] };
+    const t0 = 1.15;
+    const clip = keyed(SHOT_END + 0.15, [[0, BACKLIFT], [0.1, down], [CONTACT_T, contact], [0.3, thru], [0.5, finish], [0.95, finish], [t0, rise],
+      ...recoveryKeys(rise, t0)], { spline: true });
+    const st = legs.ftL, Rk = (yaw, heel) => FT(R0[0], R0[1], yaw, heel);
+    return withFeet(clip, footTrack([
+      [0, L0, R0],
+      [0.03, FT(L0[0], L0[1], L0[2], 0.03), R0],
+      [0.07, midStep(L0, st, 0.07, 0.6), Rk(-4, 0.04)],
+      [0.13, st, Rk(-8, 0.09)],
+      [CONTACT_T, st, Rk(-10, 0.12)],                 // down on the back knee, the back foot on its toes
+      [0.95, st, Rk(-10, 0.12)],
+      [t0, st, Rk(-4, 0.05)],
+      ...recoverFeet(st, Rk(-4, 0.05), t0 + 0.05),
+    ]));
   })(),
-  leave: keyed(1.4, [
-    [0, BACKLIFT],
-    [0.12, { ...BACKLIFT, ...BACKFOOT, root: [-0.1, -0.04, 0.06], bat: BAT([-0.06, 1.45, 0.12], [0.35, -0.9, 0.2]) }],
-    [CONTACT_T, { ...BACKLIFT, ...BACKFOOT, root: [-0.12, -0.04, 0.06], torso: [8, 2, 0], head: [-8, 80, 0], bat: BAT([-0.02, 1.6, 0.08], [0.25, -0.95, 0.15]), poleL: [0.6, 0.3, 0.7], poleR: [-0.6, 0.2, -0.7] }],
-    [1.0, { ...BACKLIFT, ...BACKFOOT, root: [-0.12, -0.04, 0.06], torso: [8, 0, 0], head: [-6, 110, 0], bat: BAT([-0.02, 1.55, 0.08], [0.25, -0.95, 0.15]), poleL: [0.6, 0.3, 0.7], poleR: [-0.6, 0.2, -0.7] }],
-    [1.4, { ...STANCE, ...BACKFOOT, torso: [18, 4, 0], head: [-10, 74, -4], bat: BAT([0.04, 0.98, 0.3], [0.1, 1, 0]) }],
-  ], { spline: true }),
+  // The leave: back and across, bat up out of the way, head still and watching the ball through, then the head turns
+  // to see it into the keeper's gloves and the batter walks back into the guard.
+  leave: (() => {
+    const bk = { ...BACKLIFT, ...BACKFOOT };
+    // hands up in front of the off shoulder, the blade up and back over it, well clear of the line of the ball
+    const up = { ...bk, root: [-0.12, -0.04, 0.06], torso: [8, 2, 0], head: [-8, 80, 0], bat: BAT([0.04, 1.42, 0.44], [0.12, -0.97, 0.2], [0.9, 0.1, 0.4]), poleL: [0.6, -0.2, 0.7], poleR: [-0.5, -0.4, 0.6] };
+    const watch = { ...up, torso: [8, 0, 0], head: [-6, 110, 0], bat: BAT([0.04, 1.38, 0.44], [0.12, -0.97, 0.2], [0.9, 0.1, 0.4]) };
+    const lower = { ...watch, torso: [16, 4, 0], head: [-10, 80, -4], bat: BAT([0.04, 0.98, 0.3], [0.1, 1, 0]), poleL: [0.8, -0.5, 0.2], poleR: [-0.3, -1, 0.2] };
+    const t0 = 1.15;
+    const clip = keyed(SHOT_END + 0.15, [[0, BACKLIFT], [0.12, { ...bk, root: [-0.1, -0.04, 0.06], bat: BAT([0.0, 1.36, 0.4], [0.3, -0.93, 0.15], [0.6, 0.1, 0.8]) }],
+      [CONTACT_T, up], [0.85, watch],
+      // the bat comes down in front through the horizontal (toe towards the bowler), not flipped through the body
+      [1.0, { ...watch, torso: [12, 2, 0], head: [-8, 95, -2], bat: BAT([0.12, 1.2, 0.44], [-1, -0.1, -0.1], [0.1, 1, 0.3]), poleL: [0.8, -0.3, 0.4], poleR: [-0.3, -0.9, 0.4] }],
+      [t0, lower], ...recoveryKeys(lower, t0)], { spline: true });
+    return withFeet(clip, backFeet(BACKFOOT.ftR, BACKFOOT.ftL, { bDown: 0.1, fUp: 0.11, fDown: 0.19, t0 }));
+  })(),
 };
 
-// Played and missed: bat comes up, head turns to look back at the keeper (front- or back-foot shape).
-function beatenClip(feet) {
-  return keyed(1.6, [
-    [0, { ...STANCE, ...feet, bat: BAT([0.35, 1.0, 0.36], [0.2, 1, 0]) }],
-    [0.35, { ...STANCE, ...feet, torso: [10, -4, -4], head: [-4, 140, -4], bat: BAT([0.1, 1.35, 0.25], [0.3, -0.95, 0.15]), poleL: [0.6, 0.2, 0.7], poleR: [-0.6, 0.2, -0.6] }],
-    [1.6, { ...STANCE, ...feet, torso: [12, 4, -4], head: [8, 100, -4], bat: BAT([0.1, 0.95, 0.3], [0.15, 1, 0]) }],
-  ], { spline: true });
+/**
+ * The charge down the pitch to a spinner (a lofted drive "stepping out"): the root stays at the crease and the clip
+ * carries the body STEP_OUT m down the pitch (+x) by contact: weight forward and the front foot out, the back foot
+ * skipping up behind it, the front foot out again and planted, the swing of the lofted drive on top; then the batter
+ * walks on to stand STEP_OUT_END m out, where the sim has him after the shot. The feet are planted between steps.
+ */
+export const STEP_OUT = 1.15, STEP_OUT_END = 1.9;
+SHOT_CLIPS.stepOut = (() => {
+  const lofted = SHOT_CLIPS.lofted;
+  // how far down the pitch the body has come (root x, added to the lofted drive's own weight transfer)
+  const sh = [[0, 0], [0.035, 0.12], [0.07, 0.42], [0.125, 0.84], [0.175, 1.08], [CONTACT_T, STEP_OUT], [0.95, STEP_OUT]];
+  const shiftAt = monoCurve(sh);
+  const stride = FT(0.76 + STEP_OUT, 0.14, 30);
+  const L1 = FT(1.0, 0.1, 24), R1 = FT(0.9, -0.04, 12);
+  const t0 = 0.95, at = STEP_OUT_END;
+  // after the follow-through: the lofted finish carried down the pitch, then the walk on and into the guard there
+  const finKey = lofted.sample(t0, emptyPose());
+  const fin = { ...finKey, root: [finKey.root[0] + STEP_OUT, finKey.root[1], finKey.root[2]],
+    bat: { H: [finKey.bat.H[0] + STEP_OUT, finKey.bat.H[1], finKey.bat.H[2]], T: [finKey.bat.T[0] + STEP_OUT, finKey.bat.T[1], finKey.bat.T[2]], F: finKey.bat.F.slice() } };
+  const rec = keyed(SHOT_END + 0.1, [[t0, fin], ...recoveryKeys(fin, t0, { at, dur: 1.1 })], { spline: true });
+  const feet = footTrack([
+    [0, L0, R0],
+    [0.02, FT(L0[0], L0[1], L0[2], 0.03), R0],
+    [0.045, midStep(L0, L1, 0.08), FT(R0[0], R0[1], R0[2], 0.02)],              // the front foot out
+    [0.07, L1, FT(R0[0], R0[1], 4, 0.04)],                                         // down; the back heel up
+    [0.092, L1, midStep(R0, R1, 0.09)],                                            // the back foot skips up behind it
+    [0.125, FT(L1[0], L1[1], L1[2], 0.03), R1],
+    [0.15, midStep(L1, stride, 0.08), R1],                                         // the front foot out again
+    [0.175, stride, FT(R1[0], R1[1], 12, 0.03)],                                   // planted before contact
+    [CONTACT_T, stride, FT(R1[0], R1[1], 12, 0.05)],
+    [0.3, stride, FT(R1[0], R1[1], 20, 0.07)],
+    [0.48, stride, FT(R1[0], R1[1], 28, 0.09)],
+    [t0, stride, FT(R1[0], R1[1], 26, 0.08)],
+    ...recoverFeet(stride, FT(R1[0], R1[1], 14, 0.03), t0 + 0.05, { first: 'R', at, dur: 1.1 }),
+  ]);
+  return {
+    dur: SHOT_END + 0.1, loop: false, feet, shiftAt,
+    sample(t, out) {
+      if (t < t0) {
+        lofted.sample(t, out);
+        const d = shiftAt(t);
+        out.root[0] += d;
+        if (out.bat) { out.bat.H[0] += d; out.bat.T[0] += d; }
+      } else rec.sample(t, out);
+      feet.sample(Math.min(t, this.dur), out);
+      return out;
+    },
+  };
+})();
+
+// Played and missed: the bat comes up out of the way (towards point, clear of the helmet), the head turns to look
+// back at the keeper, then the batter walks back into the guard. One per stroke, starting from where that stroke is
+// when the miss shows (BEATEN_AT clip time into it), on the same planted feet.
+export const BEATEN_AT = 0.45;
+function beatenFrom(shot) {
+  const from = shot.sample(BEATEN_AT, emptyPose());
+  const L = from.ftL.slice(), R = from.ftR.slice();
+  const fwd = L[0] > 0.4;                       // a front-foot stroke (the front foot well out)
+  // the bat comes up out of the way towards point; a stroke that has it over the shoulder already leaves it there
+  const over = from.bat.T[1] > from.bat.H[1] + 0.15;
+  const up = { ...from, torso: [10, -4, -4], head: [-4, 140, -4], hips: mix3(from.hips, [0, 6, 0], 0.6),
+    ...(over ? {} : { bat: BAT([from.root[0] + 0.18, 1.28, 0.44], [-0.2, -0.85, -0.38]), poleL: [0.5, -0.4, 0.7], poleR: [-0.6, -0.6, 0.3] }) };
+  const look = { ...up, torso: [12, 4, -4], head: [8, 100, -4] };
+  const t0 = 1.05;
+  const clip = keyed(SHOT_END + 0.1, [[0, from], [0.32, up], [0.8, look], [t0, look], ...recoveryKeys(look, t0)], { spline: true });
+  const feet = footTrack([[0, L, R], [t0, L, R], ...recoverFeet(L, R, t0 + 0.05, { first: 'L' })]);
+  return withFeet(clip, feet);
 }
+/** Which beaten clip follows each stroke. */
+export const BEATEN_OF = {};
+for (const k of Object.keys(SHOT_CLIPS)) if (k !== 'leave') BEATEN_OF['shot_' + k] = 'beaten_' + k;
+// the charge: played and missed well down the pitch (the keeper may stump him): same, from where he got to
+const beatenStepOut = (() => {
+  const shot = SHOT_CLIPS.stepOut;
+  const from = shot.sample(BEATEN_AT, emptyPose());
+  const L = from.ftL.slice(), R = from.ftR.slice(), at = STEP_OUT_END;
+  const up = { ...from, torso: [10, -4, -4], head: [-4, 140, -4],
+    bat: BAT([from.root[0] + 0.18, 1.28, 0.44], [-0.2, -0.85, -0.38]), poleL: [0.5, -0.4, 0.7], poleR: [-0.6, -0.6, 0.3] };
+  const look = { ...up, torso: [12, 4, -4], head: [8, 100, -4], bat: BAT([from.root[0] + 0.12, 1.0, 0.36], [0.15, 1, 0]), poleL: [0.8, -0.5, 0.2], poleR: [-0.3, -1, 0.2] };
+  const t0 = 1.05;
+  const clip = keyed(SHOT_END + 0.2, [[0, from], [0.32, up], [0.8, look], [t0, look], ...recoveryKeys(look, t0, { at, dur: 1.1 })], { spline: true });
+  return withFeet(clip, footTrack([[0, L, R], [t0, L, R], ...recoverFeet(L, R, t0 + 0.05, { first: 'R', at, dur: 1.1 })]));
+})();
+const BEATEN_CLIPS = {};
+for (const k of Object.keys(SHOT_CLIPS)) if (k !== 'leave') BEATEN_CLIPS['beaten_' + k] = k === 'stepOut' ? beatenStepOut : beatenFrom(SHOT_CLIPS[k]);
+// the generic ones (kept for anything that asks for them by name)
 const BEATEN_FRONT = { ftL: FT(0.66, 0.15, 30), ftR: FT(-0.2, 0.05, 15, 0.05), root: [0.3, -0.14, 0.05] };
 const BEATEN_BACK = { ...BACKFOOT };
+function beatenClip(feet) { return beatenFrom(keyed(1, [[0, { ...STANCE, ...feet, bat: BAT([0.35, 1.0, 0.36], [0.2, 1, 0]) }]])); }
+
+/**
+ * How PlayerModel moves a stroke's feet and body onto the ball's line (like DEFENCE_AIM for the blocks): each stepping
+ * foot takes shares x, z of the aim offset (at most `max` m), only while it is in the air: on the way out (its first
+ * step, `in`) and back again (its recovery step, `out`), so a planted foot never slides; the body (hips) takes
+ * `body` shares over the front foot's (or back foot's) window. Worked out from the clips' own foot tracks.
+ */
+export const ATTACK_AIM = {};
+{
+  const FRONT_SHOTS = ['straightDrive', 'coverDrive', 'flick', 'lofted', 'sweep', 'stepOut'];
+  const share = { L: FRONT_SHOTS, R: [] };
+  const prof = (clip, front) => {
+    const steps = { L: clip.feet.steps('L'), R: clip.feet.steps('R') };
+    const feet = {};
+    const pick = (side, x, z) => {
+      const st = steps[side];
+      if (st.length < 2) return;
+      const first = st.find(s => s[1] <= CONTACT_T + 1e-6) || null, last = st[st.length - 1];
+      if (!first || last === first) return;
+      feet[side] = { in: first, out: last, x, z };
+    };
+    if (front) pick('L', 0.6, 0.8);
+    else { pick('R', 0.45, 0.8); pick('L', 0.3, 0.55); }
+    const lead = feet[front ? 'L' : 'R'] || Object.values(feet)[0];
+    return { feet, max: 0.3, body: [0.35, 0.3], window: lead ? [lead.in[0], lead.in[1], lead.out[0], lead.out[1]] : null };
+  };
+  for (const [k, clip] of Object.entries(SHOT_CLIPS)) {
+    if (k === 'defend' || k === 'defendBack' || k === 'leave' || !clip.feet) continue;
+    const p = prof(clip, share.L.includes(k));
+    ATTACK_AIM['shot_' + k] = p;
+    // its beaten clip: on the same planted feet from the start, back with the recovery step
+    const b = BEATEN_CLIPS['beaten_' + k];
+    const bp = { feet: {}, max: p.max, body: p.body, window: null };
+    for (const [side, f] of Object.entries(p.feet)) {
+      const st = b.feet.steps(side), last = st[st.length - 1];
+      if (last) bp.feet[side] = { in: [-1, -0.5], out: last, x: f.x, z: f.z };
+    }
+    const lead = Object.values(bp.feet)[0];
+    bp.window = lead ? [-1, -0.5, lead.out[0], lead.out[1]] : null;
+    p.beaten = 'beaten_' + k;
+    ATTACK_AIM['beaten_' + k] = bp;
+  }
+}
 
 // ---------------------------------------------------------------- bowling
 /**
@@ -784,6 +1183,7 @@ const CLIPS = {
   }, false),
 };
 for (const [k, v] of Object.entries(SHOT_CLIPS)) CLIPS['shot_' + k] = v;
+Object.assign(CLIPS, BEATEN_CLIPS);
 
 // ---------------------------------------------------------------- between deliveries
 // Small routines for the gap between balls (see BreakDirector). Hands that come off the bat or go to the helmet,
