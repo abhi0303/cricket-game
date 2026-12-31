@@ -1,9 +1,10 @@
 // Steering a shot clip onto the ball (no three.js): the maths PlayerModel applies to a sampled pose, so the sim can
 // apply exactly the same aim headlessly (BatSweep). Moved here unchanged from PlayerModel.aimBat.
 //
-// An aim (PlayerModel.setBatAim / aimShot) is { clip, d, t, sigma, miss, missT, footFix?, high? }: d moves the bat
-// (root space, m) so the clip's sweet spot at contact meets the ball; it is faded in and out around contact and the
-// body and feet go with it. miss pulls the bat off the line once the ball has beaten it.
+// An aim (PlayerModel.setBatAim / aimShot) is { clip, d, t, sigma, miss, missT, footFix?, high?, twist? }: d moves the
+// bat (root space, m) so the clip's sweet spot at contact meets the ball; it is faded in and out around contact and the
+// body and feet go with it. miss pulls the bat off the line once the ball has beaten it. twist (radians, only from the
+// calibrated aim of BatContact's sync mode) turns the face about the bat's axis, faded in and out the same way.
 import { SWEET } from './BatGeometry.js';
 import { DEFENCE_AIM, ATTACK_AIM, CONTACT_T } from '../scene/Animations.js';
 
@@ -21,6 +22,34 @@ export function shotClipFor(shotId, foot, stepOut) {
 }
 /** The clip's rate for a shot played at sim time t: the bat reaches CONTACT_T as the sim has it meet the ball (tContact). */
 export function shotRate(shotId, t, tContact) { return shotId === 'leave' ? 1.6 : CONTACT_T / Math.max(0.03, tContact - t); }
+
+/**
+ * Where the bat goes relative to the ball for a shot's outcome (batter's local space: +x towards the bowler, y up,
+ * +z off side). Edges put the ball on the inside (leg-side) or outside edge, a top edge has the bat just under it,
+ * and a miss takes the bat well clear: inside the line and over the top. (Moved here unchanged from MatchView: the
+ * legacy aim, which the headless contact checks reproduce.)
+ */
+export function batOffset(outcome) {
+  if (!outcome) return null;
+  if (outcome.result === 'miss') return [0, 0.13, -0.12];
+  if (outcome.result !== 'edge') return null;
+  switch (outcome.edgeType) {
+    case 'inside': return [0, 0, 0.05];
+    case 'outside-thin': return [0, 0.01, -0.058];
+    case 'top': return [0, -0.05, 0];
+    default: return [0, 0.01, -0.045];   // thick outside edge, leading edge
+  }
+}
+
+/**
+ * The bat's x axis (across the face, + the inside edge) from its y (toe to handle) and face (z) axes: y x z, as
+ * BatSweep's frame and the drawn bat have it. Arrays in, array out.
+ */
+export function batAcross(y, z) {
+  const x = [y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]];
+  const l = Math.hypot(x[0], x[1], x[2]) || 1;
+  return [x[0] / l, x[1] / l, x[2] / l];
+}
 
 export const smooth = u => u * u * (3 - 2 * u);
 export const clamp01 = u => Math.min(1, Math.max(0, u));
@@ -40,6 +69,18 @@ export function layBack(bat, k, { tilt, up }) {
   for (const Q of [H, T]) { const r = rot([Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]]); for (let i = 0; i < 3; i++) Q[i] = P[i] + r[i]; }
   const f = rot(F), u2 = rot(u), sh = k * up;
   for (let i = 0; i < 3; i++) { F[i] = f[i]; H[i] -= u2[i] * sh; T[i] -= u2[i] * sh; }
+}
+
+/**
+ * Turn the bat's face about its own axis (handle to toe) by ang radians, in place: + turns the face towards the
+ * inside edge (+x, the bat frame's y x z). The calibrated aim's face correction (aim.twist).
+ */
+export function twistBat(bat, ang) {
+  const { H, T, F } = bat;
+  const L = Math.hypot(H[0] - T[0], H[1] - T[1], H[2] - T[2]) || 1;
+  const k = [(H[0] - T[0]) / L, (H[1] - T[1]) / L, (H[2] - T[2]) / L], c = Math.cos(ang), s = Math.sin(ang);
+  const kf = k[0] * F[0] + k[1] * F[1] + k[2] * F[2], x = [k[1] * F[2] - k[2] * F[1], k[2] * F[0] - k[0] * F[2], k[0] * F[1] - k[1] * F[0]];
+  for (let i = 0; i < 3; i++) F[i] = F[i] * c + x[i] * s + k[i] * kf * (1 - c);
 }
 
 /** Does an aim for clip `aimClip` steer a pose of clip `name` (the stroke itself, or the beaten clip after it)? */
@@ -64,6 +105,7 @@ export function aimBat(a, p, t, name = a.clip) {
     const e = a.high * window01(t, [0.02, 0.1, def.hold[2], def.hold[3]]);
     if (p.poleR) p.poleR = [p.poleR[0] * (1 - e), p.poleR[1] * (1 - e) - 0.2 * e, p.poleR[2] * (1 - e) + e];
   }
+  if (a.twist && g > 0) twistBat(p.bat, a.twist * g);   // the calibrated aim's face correction, eased like the aim
   let dx = a.d[0] * g, dy = a.d[1] * g, dz = a.d[2] * g;
   if (a.miss && t > a.missT && !after) {
     const k = Math.min(1, (t - a.missT) / 0.05) * Math.exp(-0.5 * ((t - a.t) / (a.sigma * 1.6)) ** 2);

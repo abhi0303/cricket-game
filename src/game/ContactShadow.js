@@ -3,12 +3,15 @@
 // decided. Nothing here feeds back: no RNG, no sim state, no outcome, no launch; MatchView calls it after the legacy
 // events and only when the flag is on.
 //
-// The flag: ?batcontact=shadow (record predictions) or ?batcontact=sync (record, and also hold PlayerModel's guards
-// off round a predicted contact that falls outside their usual window, so the drawn bat is the one the ball met; see
-// BatGuard.guardWeights). Anything else, or none, is legacy batting: nothing runs. ?debug=batcontact turns shadow on.
+// The flag: ?batcontact=shadow (record predictions) or ?batcontact=sync (record; the swing drawn with the calibrated
+// aim, ContactAim.planAim, so the bat meets the ball as the sim's outcome says at its contact time; and PlayerModel's
+// guards held off round a predicted contact that falls outside their usual window, so the drawn bat is the one the
+// ball met; see BatGuard.guardWeights). Anything else, or none, is legacy batting: nothing runs. ?debug=batcontact
+// turns shadow on.
 import { BatSweep, clipReach } from './BatSweep.js';
 import { CLIPS } from '../scene/Animations.js';
 import { BatContact, PathBall } from './BatContact.js';
+import { planAim, CALIBRATED } from './ContactAim.js';
 
 export { CONTACT_MODES, contactMode } from './ContactMode.js';
 
@@ -18,7 +21,7 @@ const r6 = v => Math.round(v * 1e6) / 1e6;
 /** A plain copy of a BatContact result (they are reused). */
 function snap(R) {
   return {
-    hit: R.hit, t: R.hit ? R.t : null, zone: R.zone, edgeSide: R.edgeSide, grazing: R.grazing,
+    hit: R.hit, t: R.hit ? R.t : null, zone: R.zone, edgeSide: R.edgeSide, upSide: R.hit ? R.upSide : null, grazing: R.grazing,
     ct: R.hit ? r6(R.ct) : null, hitClip: R.hit ? R.clip : null, vn: R.hit ? r6(R.vn) : null, speed: R.hit ? r6(R.speed) : null,
     p: R.hit ? R.p.map(r6) : null, n: R.hit ? R.n.map(r6) : null, local: R.hit ? R.local.map(r6) : null,
     guard: R.hit ? R.guard.map(r6) : null, synced: R.hit ? R.synced : null,
@@ -96,6 +99,21 @@ export class ContactShadow {
     if (this.records.length > this.keep) this.records.shift();
     this.last = { rec, spec: final || P.spec, path: P.path, tRelease: P.tRelease, shape: P.shape };
     return rec;
+  }
+
+  /**
+   * Sync mode's calibrated aim (ContactAim.planAim) for the striker's shot as MatchView is about to aim it: spec, the
+   * shot as BatSweep plays it (its aim null); outcome, the sim's; m, the striker (which bat is drawn). Returns
+   * { local, along, twist, passes } for PlayerModel.aimShot, or null (a miss, a leave: the legacy aim).
+   */
+  planAim(spec, outcome, sim, tContact, m) {
+    if (!spec || !sim?.plan || sim.tRelease == null) return null;
+    const shot = { ...spec, aim: null };
+    this.sweep.setShot(shot);
+    const t0 = now();
+    const plan = planAim({ sweep: this.sweep, shot, outcome, path: sim.plan.path, tRelease: sim.tRelease, tContact, shape: m?.bat?.children.length > 2 ? 'model' : 'builtin' });
+    this.planMs = now() - t0;
+    return plan ? { local: plan.local, along: plan.along, twist: plan.twist, passes: CALIBRATED.viewPasses } : null;
   }
 
   /**

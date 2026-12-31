@@ -131,7 +131,7 @@ export function runCpu(spec) {
 }
 
 // ------------------------------------------------------------------ human batting
-function userMatch(seed, kind) {
+export function userMatch(seed, kind) {
   const rng = new RNG(seed);
   const a = createDefaultUserTeam(rng), b = generateCpuTeam(rng, { difficulty: 'normal' });
   const m = new MatchEngine({ teams: [a, b], config: { overs: 5, difficulty: 'normal' }, toss: { winner: a.id, decision: 'bat' } });

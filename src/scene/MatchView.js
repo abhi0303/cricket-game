@@ -12,7 +12,8 @@ import { BATTER_X, STANCE_Z } from '../game/ShotModel.js';
 import { takeYaw } from '../game/DeliverySim.js';
 import { signalAt, APPEAL_WAIT } from '../game/UmpireSignals.js';
 import { contactMode } from '../game/ContactMode.js';
-import { shotClipFor, shotRate } from '../game/SwingAim.js';
+import { shotClipFor, shotRate, batOffset } from '../game/SwingAim.js';
+export { batOffset };
 
 // An appeal (Animations.js 'appeal'): the arms are fully up APPEAL_HELD into the clip and take APPEAL_DOWN to come
 // down; the fielders react ANSWER_REACT after the umpire starts his signal.
@@ -38,23 +39,6 @@ const BAT_BLEND = { trigger: 0.18, backlift: 0.12, diveBat: 0.12, runBat: 0.22, 
 /** Time constant (s) of a batter turning to a new facing. */
 const TURN_TAU = 0.07;
 
-
-/**
- * Where the bat goes relative to the ball for a shot's outcome (batter's local space: +x towards the bowler, y up,
- * +z off side). Edges put the ball on the inside (leg-side) or outside edge, a top edge has the bat just under it,
- * and a miss takes the bat well clear: inside the line and over the top.
- */
-export function batOffset(outcome) {
-  if (!outcome) return null;
-  if (outcome.result === 'miss') return [0, 0.13, -0.12];
-  if (outcome.result !== 'edge') return null;
-  switch (outcome.edgeType) {
-    case 'inside': return [0, 0, 0.05];
-    case 'outside-thin': return [0, 0.01, -0.058];
-    case 'top': return [0, -0.05, 0];
-    default: return [0, 0.01, -0.045];   // thick outside edge, leading edge
-  }
-}
 
 export class MatchView {
   constructor(stadium, { shadows = true, quality = 'medium' } = {}) {
@@ -353,6 +337,11 @@ export class MatchView {
     const ballAt = t => { const p = sim.plan.path.at(Math.max(0, t - sim.tRelease)).p; return m.root.worldToLocal(this.frame.localToWorld(new THREE.Vector3(p.x, p.y, p.z))); };
     const ball = ballAt(tContact);
     const k = 1 / (m.root.scale.x || 1);
+    // sync mode (BatContact, P3A): the swing aimed so the bat drawn meets the ball as the sim's outcome says, at its
+    // contact time (ContactAim.planAim: the ball against the face or the edge, met where the bat can get to it, the
+    // face turned to it if needed); a miss keeps the legacy clearance
+    const plan = outcome?.result !== 'miss' && this.contactShadow?.mode === 'sync' ? this.contactShadow.planAim(this.shadowSpec(m, this.shotView, false), outcome, sim, tContact, m) : null;
+    if (plan) { m.aimShot(clip, ball, 0.95, plan.local, { along: plan.along, twist: plan.twist, passes: plan.passes }); return; }
     if (outcome?.result !== 'miss') {
       const off = batOffset(outcome);
       if (off) ball.add(new THREE.Vector3(...off).multiplyScalar(k));

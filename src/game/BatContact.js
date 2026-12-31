@@ -26,9 +26,11 @@
 // (nor do its guards).
 //
 // Zones (bat space; y down the bat from the handle top, x across, +z the face): handle, splice (the shoulders and the
-// top of the blade), toe, and on the blade the middle (the face round the sweet spot), the face elsewhere, the thick
-// edge (the edge, met from in front), the thin edge (met side on), the back. The edge's side: +x is the inside edge
-// (the leg side of a right-hander's bat held face to the bowler), -x the outside.
+// top of the blade), toe, and on the blade the middle (the face round the sweet spot), the face elsewhere, the edges
+// and the back. An edge is thin when the ball only glances off it (met less than THIN_DEG off its surface: it keeps
+// most of its speed and line, as a thin edge does) and thick otherwise (P3A; P2 told them apart by the normal's
+// direction alone, which called a ball glancing off the edge's front corner thick). The edge's side: +x is the inside
+// edge (the leg side of a right-hander's bat held face to the bowler), -x the outside.
 import { HULLS, HULL_K, HULL_UNIT } from './BatHulls.js';
 import { PHYSICS } from './PhysicsConfig.js';
 import { SWEET } from './BatGeometry.js';
@@ -42,6 +44,8 @@ export const BALL_RADIUS = PHYSICS.ballRadius;
 export const ZONES = { handleEnd: -0.25, spliceEnd: -0.34, toeFrom: -0.79, middle: [-SWEET - 0.1, -SWEET + 0.1], edgeFrac: 0.75 };
 /** A touch counts as grazing when the ball meets the surface within this angle of tangent (deg). */
 export const GRAZE_DEG = 10;
+/** An edge is thin when the ball meets it less than this far off its surface (deg): a glancing touch. */
+export const THIN_DEG = 20;
 const TOI_EPS = 1e-4;          // m: the touch is found to within this
 const MIN_STEP = 1e-5;         // s: the shortest step (at 100 m/s closing, 1 mm: a step can end inside, never pass through)
 const BOUND_DT = 1e-3;         // s: the bat's speed bound is taken over steps this long
@@ -92,6 +96,26 @@ export class BatShape {
   }
 
   frac(j, y) { const a = this.ys[j], b = this.ys[j + 1]; return Math.min(1, Math.max(0, (a - y) / (a - b))); }
+
+  /** The section's support at bat-space y in facet direction k (0..K-1; angle 2πk/K in the x-z plane), metres. */
+  support(y, k) {
+    const j = this.segment(y), u = this.frac(j, y), K = this.K, h = this.h, i = ((k % K) + K) % K;
+    return h[j * K + i] + (h[(j + 1) * K + i] - h[j * K + i]) * u;
+  }
+
+  /**
+   * The point of the section at bat-space y that sticks out furthest in direction deg (degrees in the x-z plane:
+   * 0 the inside edge (+x), 90 the face (+z), 180 the outside edge): the corner of the section's polygon between the
+   * two facets either side of that direction. [x, z], metres. A ball whose centre is a radius out from it along deg
+   * meets the bat there, square to deg.
+   */
+  supportPoint(y, deg) {
+    const K = this.K, a = (((deg / 360) * K) % K + K) % K, k0 = Math.floor(a), k1 = k0 + 1;
+    const t0 = 2 * Math.PI * k0 / K, t1 = 2 * Math.PI * k1 / K, h0 = this.support(y, k0), h1 = this.support(y, k1);
+    // the facets' lines x cos t + z sin t = h, met
+    const det = Math.sin(t1 - t0);
+    return [(h0 * Math.sin(t1) - h1 * Math.sin(t0)) / det, (h1 * Math.cos(t0) - h0 * Math.cos(t1)) / det];
+  }
 
   /**
    * Distance from bat-space point (x, y, z) to piece j (stations j..j+1), signed; with `out`, the outward unit normal
@@ -263,7 +287,7 @@ export function padBoxes(body = 'fielder') {
 export function newContact() {
   return {
     hit: false, t: 0, p: [0, 0, 0], n: [0, 0, 0], local: [0, 0, 0], nLocal: [0, 0, 0], ball: [0, 0, 0], ballV: [0, 0, 0],
-    batV: [0, 0, 0], vRel: [0, 0, 0], vn: 0, speed: 0, grazing: false, zone: null, edgeSide: null, clip: null, ct: 0,
+    batV: [0, 0, 0], vRel: [0, 0, 0], vn: 0, speed: 0, grazing: false, zone: null, edgeSide: null, upSide: null, clip: null, ct: 0,
     guard: [0, 0], synced: false, steps: 0, rejected: 0, initialOverlap: false, minDistance: Infinity, tMin: 0,
     window: [0, 0], broad: false,
     pad: { hit: false, t: 0, side: null, p: [0, 0, 0], n: [0, 0, 0] }, order: null,
@@ -503,6 +527,7 @@ export class BatContact {
       R.vRel[i] = R.ballV[i] - R.batV[i];
     }
     bat.at(tc, f);   // leave the frame at the contact
+    R.upSide = f.x[1] >= 0 ? 'inside' : 'outside';   // the edge facing up (a top edge is on it)
     R.vn = R.vRel[0] * N[0] + R.vRel[1] * N[1] + R.vRel[2] * N[2];
     R.speed = Math.hypot(R.vRel[0], R.vRel[1], R.vRel[2]);
     if (!(R.vn < 0)) return false;                       // separating (or exactly along the surface): not a contact
@@ -525,9 +550,9 @@ export class BatContact {
     const w = this.shape.halfWidth(ly), half = lx >= 0 ? w.plus : w.minus;
     const across = Math.abs(lx) / Math.max(1e-3, half);
     if (across >= Z.edgeFrac || Math.abs(nx) >= 0.5) {
+      if (nz < -0.5) { R.zone = 'back'; return; }
       R.edgeSide = lx >= 0 ? 'inside' : 'outside';
-      R.zone = nz >= 0.25 ? 'thickEdge' : nz >= -0.5 ? 'thinEdge' : 'back';
-      if (R.zone === 'back') R.edgeSide = null;
+      R.zone = -R.vn < Math.sin(THIN_DEG * Math.PI / 180) * R.speed ? 'thinEdge' : 'thickEdge';
       return;
     }
     if (nz < -0.5) { R.zone = 'back'; return; }

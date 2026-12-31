@@ -13,7 +13,7 @@ import { loadGear } from './GearModels.js';
 import { bladeMaterial, batBrandFor, setBatEnvironment } from './BatLook.js';
 import { GazeSpring, lookAngles, headTarget, unwrapYaw, limitTurn, HEAD_LIMITS } from './Gaze.js';
 import { ellipseDepth, clearTurn, guardWeights } from './BatGuard.js';
-import { smooth, clamp01, aimBat } from '../game/SwingAim.js';
+import { smooth, clamp01, aimBat, batAcross } from '../game/SwingAim.js';
 import { hashStr, heightScaleFor } from './Rig.js';
 
 const DEG = Math.PI / 180;
@@ -477,8 +477,14 @@ export class PlayerModel {
   /**
    * Aim a shot clip at a ball position (root space) at contact. Iterates because the body lean and the
    * reach fit move the bat too. Returns the offset applied.
+   * local (optional, BatContact's calibrated aim): (along, y, face) => [x, z], where the ball's centre sits in the
+   * bat's own frame (root units; x across, + the inside edge; z the face's way) at the height `along` down the bat
+   * that the ball is met at, given the bat's y and face axes (root-space arrays) as aimed so far. Without it the
+   * ball's centre is put 5 cm in front of the bat's axis at the middle of the bat (the legacy aim).
+   * opts (the calibrated aim only): { along: where on the blade the ball is met instead (m from the handle top),
+   * twist: the face turned about the bat's axis (radians, aim.twist), passes: instead of 3 }.
    */
-  aimShot(clip, ball, maxShift = 0.95) {
+  aimShot(clip, ball, maxShift = 0.95, local = null, opts = null) {
     this.batAim = null;
     const c = getClip(clip), p = emptyPose();
     c.sample(CONTACT_T, p);
@@ -486,18 +492,26 @@ export class PlayerModel {
     const d = [0, 0, 0];
     const def = DEFENCE_AIM[clip];
     const high = def?.high ? clamp01((ball.y - def.high.from) / def.high.span) : 0;
-    const along = SWEET - (high ? high * def.high.up : 0);   // where on the blade the ball is met (from the handle top)
+    const along = opts?.along ?? SWEET - (high ? high * def.high.up : 0);   // where on the blade the ball is met (from the handle top)
+    const passes = opts?.passes ?? 3, twist = opts?.twist || 0;
     let fix = [0, 0];
-    for (let it = 0; it < 3; it++) {
+    for (let it = 0; it < passes; it++) {
       this.setBatAim(clip, d.slice());
       this.batAim.footFix = fix;
       this.batAim.high = high;
+      if (twist) this.batAim.twist = twist;
       c.sample(CONTACT_T, p);
       this.aimBat(p, CONTACT_T);
       this.apply(p, { clip, t: CONTACT_T });
       const { h, y, face } = this.batAxisLocal;
-      // the ball sits against the face, a ball radius out from the middle of the blade
-      for (let i = 0; i < 3; i++) d[i] += ball.getComponent(i) - face.getComponent(i) * 0.05 - (h.getComponent(i) - y.getComponent(i) * along);
+      if (local) {
+        // the ball's centre at a point of the bat's own frame (BatContact's calibrated aim)
+        const ya = y.toArray(), za = face.toArray(), xa = batAcross(ya, za), [lx, lz] = local(along, ya, za);
+        for (let i = 0; i < 3; i++) d[i] += ball.getComponent(i) - (h.getComponent(i) - ya[i] * along + xa[i] * lx + za[i] * lz);
+      } else {
+        // the ball sits against the face, a ball radius out from the middle of the blade
+        for (let i = 0; i < 3; i++) d[i] += ball.getComponent(i) - face.getComponent(i) * 0.05 - (h.getComponent(i) - y.getComponent(i) * along);
+      }
       const len = Math.hypot(d[0], d[1], d[2]);
       if (len > maxShift) for (let i = 0; i < 3; i++) d[i] *= maxShift / len;
       // A block is met in front of the pads: if the front (dodge) foot's pad would be where the bat meets the ball or
@@ -525,6 +539,7 @@ export class PlayerModel {
     }
     this.setBatAim(clip, d);
     if (def) { this.batAim.footFix = fix; this.batAim.high = high; }
+    if (twist) this.batAim.twist = twist;
     this.apply(this.pose);
     return d;
   }

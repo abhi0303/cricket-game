@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { BatShape, BatContact, PathBall, padBoxes, BALL_RADIUS, ZONES } from '../src/game/BatContact.js';
+import { BatShape, BatContact, PathBall, padBoxes, BALL_RADIUS, ZONES, THIN_DEG } from '../src/game/BatContact.js';
 import { HULLS, MODEL_SHA256, PAD_SHA256 } from '../src/game/BatHulls.js';
 import { BatSweep, newBatFrame, clipReach } from '../src/game/BatSweep.js';
 import { ContactShadow, agreement } from '../src/game/ContactShadow.js';
@@ -183,13 +183,14 @@ test('a ball onto a still bat: the earliest touch, at any speed from 10 to 250 m
   }
 });
 
-test('no tunnelling: a fast ball across the thin edge, and a fast-turning bat onto a ball standing still', () => {
+test('no tunnelling: a fast ball square into the edge, and a fast-turning bat onto a ball standing still', () => {
   const S = shapes.model, C = new BatContact({ shape: 'model' });
   // 300 m/s side-on: 10 m a frame at 30 fps, the blade is 11 cm wide: frame-by-frame sampling misses it, CCD does not
   const ball = line([-3, -0.6, -0.03], [300, 0, 0], 0.02);
   for (const fps of [30, 60, 144]) assert.equal(bruteFirst(stub(), ball, S, 0, 0.02, 1 / fps), null, `sampling at ${fps} fps misses it`);
   const r = C.find(stub(), ball, 0, 0.02);
-  assert.ok(r.hit && r.zone === 'thinEdge' && r.edgeSide === 'outside', `${r.hit} ${r.zone} ${r.edgeSide}`);
+  // (met square on, so a thick edge: a thin one only glances off the edge, P3A)
+  assert.ok(r.hit && r.zone === 'thickEdge' && r.edgeSide === 'outside', `${r.hit} ${r.zone} ${r.edgeSide}`);
   assert.ok(Math.abs(r.t - bruteFirst(stub(), ball, S, 0, 0.02, 1e-8)) < 1e-6);
   // a bat turning 150 rad/s about its handle top (its toe at about 125 m/s), a ball standing in its way
   const w = 150, spin = (t, f) => { const a = w * t, c = Math.cos(a), s = Math.sin(a); f.y[0] = 0; f.y[1] = c; f.y[2] = s; f.z[0] = 0; f.z[1] = -s; f.z[2] = c; };
@@ -232,7 +233,7 @@ test('a grazing contact is found and flagged; a square one is not grazing', () =
 test('contact zones on both bats: middle, face, toe, splice, handle, thick and thin edges (inside / outside), back', () => {
   for (const name of ['model', 'builtin']) {
     const S = shapes[name], C = new BatContact({ shape: name });
-    const hit = (p, v) => { const r = C.find(stub(), line(p, v, 0.2), 0, 0.2); assert.ok(r.hit, `${name}: no contact from ${p}`); return { zone: r.zone, side: r.edgeSide, x: r.local[0] }; };
+    const hit = (p, v) => { const r = C.find(stub(), line(p, v, 0.2), 0, 0.2); assert.ok(r.hit, `${name}: no contact from ${p}`); return { zone: r.zone, side: r.edgeSide, x: r.local[0], deg: Math.asin(-r.vn / r.speed) * 180 / Math.PI }; };
     const front = y => hit([0, y, support(S, FACE, y) + R + 0.3], [0, 0, -20]);
     assert.equal(front(-0.6).zone, 'middle', name);
     assert.equal(front(-0.42).zone, 'face', name);
@@ -244,8 +245,16 @@ test('contact zones on both bats: middle, face, toe, splice, handle, thick and t
     const midZ = (support(S, FACE, -0.6) - support(S, BACK, -0.6)) / 2;
     for (const [k, side, sgn] of [[PLUS_X, 'inside', 1], [MINUS_X, 'outside', -1]]) {
       const edge = support(S, k, -0.6);
-      const thin = hit([sgn * (edge + R + 0.3), -0.6, midZ], [-sgn * 20, 0, 0]);
-      assert.deepEqual([thin.zone, thin.side], ['thinEdge', side], `${name} ${side}: side on`);
+      // square into the edge, side on: thick (P2 called it thin, from the normal alone)
+      const square = hit([sgn * (edge + R + 0.3), -0.6, midZ], [-sgn * 20, 0, 0]);
+      assert.deepEqual([square.zone, square.side], ['thickEdge', side], `${name} ${side}: side on`);
+      // from in front, its path half a millimetre inside the edge: it only glances off it, a thin edge
+      const thin = hit([sgn * (edge + R - 0.0005), -0.6, support(S, FACE, -0.6) + R + 0.3], [0, 0, -20]);
+      assert.deepEqual([thin.zone, thin.side], ['thinEdge', side], `${name} ${side}: glancing (${thin.deg.toFixed(1)} deg)`);
+      assert.ok(thin.deg > 0 && thin.deg < THIN_DEG, `${name} ${side}: ${thin.deg}`);
+      // 5 mm inside: met more squarely, thick
+      const fuller = hit([sgn * (edge + R - 0.005), -0.6, support(S, FACE, -0.6) + R + 0.3], [0, 0, -20]);
+      assert.ok(fuller.zone === 'thickEdge' && fuller.deg > THIN_DEG, `${name} ${side}: 5 mm in, ${fuller.zone} at ${fuller.deg.toFixed(1)} deg`);
       const thick = hit([sgn * (edge - 0.004), -0.6, support(S, FACE, -0.6) + R + 0.3], [0, 0, -20]);
       assert.deepEqual([thick.zone, thick.side], ['thickEdge', side], `${name} ${side}: from in front at x ${thick.x}`);
     }

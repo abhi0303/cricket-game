@@ -1,6 +1,8 @@
-// Which batting contact runs (P2): legacy (the default: the sim decides contact and nothing else runs), shadow (BatContact
-// predicts every shot's contact and records it next to the legacy result; nothing changes) or sync (shadow, and the
-// guards are held off round a predicted contact that falls outside their window). See ContactShadow.js.
+// Which batting contact runs (P2, P3A): legacy (the default: the sim decides contact and nothing else runs), shadow
+// (BatContact predicts every shot's contact and records it next to the legacy result; nothing changes) or sync
+// (shadow, with the swing drawn by the calibrated aim so the bat meets the ball as the sim says, and the guards held
+// off round a predicted contact outside their window; the sim, its outcomes and the ball are still legacy's). See
+// ContactShadow.js and ContactAim.js.
 export const CONTACT_MODES = ['legacy', 'shadow', 'sync'];
 
 /** The mode from a URL query string (location.search in the browser): ?batcontact=shadow|sync; ?debug=batcontact is shadow. */

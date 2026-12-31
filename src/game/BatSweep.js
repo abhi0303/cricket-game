@@ -361,25 +361,39 @@ export class BatSweep {
   /**
    * PlayerModel.aimShot without the pads: the aim offset d (root space) that puts the middle of the bat on a ball
    * at `ball` (root space) at contact. Defensive blocks also move the dodging foot clear of its pad there (footFix,
-   * from the worn body's pads): pass the view's footFix to reproduce it, else none is used.
+   * from the worn body's pads): pass the view's footFix to reproduce it, else none is used. local: as aimShot's (the
+   * ball's centre at a point of the bat's own frame, BatContact's calibrated aim); passes: aimShot makes 3; along and
+   * twist: as aimShot's opts; measure: also how far the aimed point ends from the ball (aim.residual, root space).
    */
-  solveAim(clip, ball, { maxShift = 0.95, footFix = null } = {}) {
+  solveAim(clip, ball, { maxShift = 0.95, footFix = null, local = null, passes = 3, measure = false, along: alongIn = null, twist = 0 } = {}) {
     const c = getClip(clip), p = this.p, f = newBatFrame();
     c.sample(CONTACT_T, p);
     if (!p.bat) return null;
     const d = [0, 0, 0];
     const def = DEFENCE_AIM[clip];
     const high = def?.high ? clamp01((ball[1] - def.high.from) / def.high.span) : 0;
-    const along = SWEET - (high ? high * def.high.up : 0);
-    for (let it = 0; it < 3; it++) {
+    const along = alongIn ?? SWEET - (high ? high * def.high.up : 0);
+    for (let it = 0; it < passes; it++) {
       const aim = { clip, d: d.slice(), t: CONTACT_T, sigma: 0.085, miss: null, missT: 0, footFix: footFix || [0, 0], high };
+      if (twist) aim.twist = twist;
       this.batAt(clip, CONTACT_T, f, aim);
-      for (let i = 0; i < 3; i++) d[i] += ball[i] - f.z[i] * 0.05 - (f.H[i] - f.y[i] * along);
+      if (local) {
+        const [lx, lz] = local(along, f.y, f.z);
+        for (let i = 0; i < 3; i++) d[i] += ball[i] - (f.H[i] - f.y[i] * along + f.x[i] * lx + f.z[i] * lz);
+      } else for (let i = 0; i < 3; i++) d[i] += ball[i] - f.z[i] * 0.05 - (f.H[i] - f.y[i] * along);
       const l = Math.hypot(d[0], d[1], d[2]);
       if (l > maxShift) for (let i = 0; i < 3; i++) d[i] *= maxShift / l;
     }
     const aim = { clip, d, t: CONTACT_T, sigma: 0.085, miss: null, missT: 0 };
     if (def) { aim.footFix = footFix || [0, 0]; aim.high = high; }
+    if (twist) aim.twist = twist;
+    if (measure) {
+      // how far the aimed point still is from the ball at contact (root space): what the passes left
+      this.batAt(clip, CONTACT_T, f, aim);
+      const [lx, lz] = local ? local(along, f.y, f.z) : [0, 0.05];
+      aim.residual = [0, 1, 2].map(i => ball[i] - (f.H[i] - f.y[i] * along + f.x[i] * lx + f.z[i] * lz));
+      aim.along = along; aim.reachMove = f.reachMove; aim.shift = Math.hypot(d[0], d[1], d[2]);
+    }
     return aim;
   }
 }
