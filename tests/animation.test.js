@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CLIPS, getClip, emptyPose, blendPose, copyPose, sweetSpot, CONTACT_T, JOINTS } from '../src/scene/Animations.js';
+import { CLIPS, getClip, emptyPose, blendPose, copyPose, sweetSpot, CONTACT_T, JOINTS, DEFENCE_AIM } from '../src/scene/Animations.js';
 
 const sample = (name, t) => getClip(name).sample(t, emptyPose());
 const FRONT = ['defend', 'straightDrive', 'coverDrive', 'flick', 'lofted', 'sweep'];
@@ -21,7 +21,8 @@ test('front-foot shots stride towards the bowler and meet the ball beside the fr
   for (const s of FRONT) {
     const p = sample('shot_' + s, CONTACT_T);
     assert.ok(p.legIK === 1 && p.ftL && p.ftR, `${s} plants its feet`);
-    assert.ok(p.ftL[0] > stance.ftL[0] + 0.3, `${s} front foot goes forward`);
+    // a forward defence takes a shorter stride than a drive: the bat is met beside and ahead of the front pad
+    assert.ok(p.ftL[0] > stance.ftL[0] + (s === 'defend' ? 0.25 : 0.3), `${s} front foot goes forward`);
     const sw = sweetSpot(p.bat);
     assert.ok(sw[0] > 0.5 && sw[0] < 1.1, `${s} contact in front of the body (x=${sw[0].toFixed(2)})`);
     assert.ok(Math.abs(sw[0] - p.ftL[0]) < 0.4, `${s} bat close to the front foot`);
@@ -87,4 +88,51 @@ test('feet never sink into the ground and heels lift on the back foot in drives'
     }
   }
   assert.ok(sample('shot_straightDrive', 0.48).ftR[3] > 0.04, 'back heel up in the follow-through');
+});
+
+const sub = (a, b) => a.map((v, i) => v - b[i]);
+const len = v => Math.hypot(...v);
+
+test('defensive shots meet the ball with a still bat, held, then step back into the stance', () => {
+  const guard = sample('stance', 0);
+  for (const s of ['defend', 'defendBack']) {
+    const clip = getClip('shot_' + s);
+    const at = t => sweetSpot(sample('shot_' + s, t).bat);
+    // the bat arrives just before the ball and is nearly at rest when it gets there (soft hands, no swing through)
+    const v = len(sub(at(CONTACT_T + 0.01), at(CONTACT_T - 0.01))) / 0.02;
+    assert.ok(v < 1.2, `${s} bat speed at contact ${v.toFixed(2)} m/s (clip time)`);
+    // the shape is held: the middle of the bat hardly moves from just after contact to the end of the hold
+    assert.ok(len(sub(at(0.3), at(0.9))) < 0.04, `${s} holds its shape`);
+    // the handle is ahead of the blade (towards the bowler), so the ball goes down
+    const p = sample('shot_' + s, CONTACT_T);
+    assert.ok(p.bat.H[0] > p.bat.T[0] + 0.1, `${s} handle ahead of the toe`);
+    assert.ok(p.bat.F[0] > 0.9, `${s} face to the bowler`);
+    // and ends back in the stance, feet where they started
+    const end = sample('shot_' + s, clip.dur);
+    for (const k of ['ftL', 'ftR']) for (const i of [0, 1]) assert.ok(Math.abs(end[k][i] - guard[k][i]) < 0.03, `${s} ${k} back in the stance`);
+  }
+});
+
+test('the back-foot defence has its own footwork: weight back, the front foot drawn back, the bat ahead of the body', () => {
+  const stance = sample('stance', 0), fwd = sample('shot_defend', CONTACT_T), back = sample('shot_defendBack', CONTACT_T);
+  assert.ok(back.root[0] < stance.root[0] - 0.2, 'hips back over the back foot');
+  assert.ok(fwd.root[0] > stance.root[0] + 0.2, 'forward defence: hips forward over the front foot');
+  assert.ok(back.ftL[0] < stance.ftL[0] - 0.15, 'front foot drawn back towards the back foot');
+  const sw = sweetSpot(back.bat);
+  assert.ok(sw[0] - back.root[0] > 0.2, 'the bat is played out in front of the body, not beside the hip');
+  assert.ok(back.bat.H[1] > fwd.bat.H[1] + 0.2, 'hands higher than in the forward defence');
+  // the front foot is off the ground on its way back (the lift channel) and lands again
+  assert.ok(sample('shot_defendBack', 0.14).ftL[4] > 0.01, 'front foot lifted as it comes back');
+  assert.equal(back.ftL[4] ?? 0, 0, 'front foot down at contact');
+});
+
+test('defence aim profiles fit their clips', () => {
+  for (const [name, a] of Object.entries(DEFENCE_AIM)) {
+    const dur = getClip(name).dur, [h0, h1, h2, h3] = a.hold;
+    assert.ok(h0 < h1 && h1 <= CONTACT_T && CONTACT_T < h2 && h2 < h3 && h3 <= dur, `${name} hold window`);
+    for (const [side, f] of Object.entries(a.feet)) {
+      assert.ok(f.in[0] < f.in[1] && f.in[1] <= CONTACT_T && f.out[0] < f.out[1] && f.out[1] <= dur, `${name} ${side} foot window`);
+    }
+    assert.ok(a.max > 0 && a.dodgeMax > 0 && a.dodgeMax <= 0.3, `${name} limits`);
+  }
 });

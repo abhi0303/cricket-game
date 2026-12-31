@@ -387,6 +387,8 @@ export class RiggedBody {
     loadGear('pad').then(scene => {
       // the pads' size round the shin, in shin lengths, for keeping the bat out of them (PlayerModel.keepBatOffPads)
       const b = new THREE.Box3().setFromObject(scene), L = PAD.length;
+      this.padBox = b;                                  // each pad's own box (in the pad model's space)
+      this.pads = {};
       this.model.padShape = {
         half: Math.max(-b.min.x, b.max.x) * L * PAD.width, front: b.max.z * L * PAD.depth + PAD.ahead,
         back: b.min.z * L * PAD.depth + PAD.ahead, below: PAD.below, top: L - PAD.below,
@@ -397,6 +399,7 @@ export class RiggedBody {
         pad.matrix.copy(place[side]);
         pad.name = 'pad' + side;
         this.bones['shin' + side].add(pad);
+        this.pads[side] = pad;
       }
       this.container.updateMatrixWorld(true);
     }).catch(err => console.warn('Pads not loaded.', err));
@@ -409,8 +412,8 @@ export class RiggedBody {
     bone.updateWorldMatrix(false, false);
   }
 
-  /** Copy the PlayerModel's current pose (call after it has been applied). */
-  update() {
+  /** Copy the PlayerModel's current pose (call after it has been applied). arms: false leaves the arms and hands. */
+  update({ arms = true } = {}) {
     const m = this.model, B = this.bones;
     m.root.updateMatrixWorld(true);
     for (const b of ORDER) m.b[b].getWorldQuaternion(this.tq[b]).multiply(this.K[b]);
@@ -431,6 +434,12 @@ export class RiggedBody {
     }
     // hands onto our hands (or gripping the bat), feet onto our feet, elbows and knees bending the same way
     const W = o => o.getWorldPosition(new THREE.Vector3());
+    if (!arms) {
+      this.reach(this.limbs.legL, W(m.b.footL), W(m.b.shinL), this.tq.footL);
+      this.reach(this.limbs.legR, W(m.b.footR), W(m.b.shinR), this.tq.footR);
+      this.container.updateMatrixWorld(true);
+      return;
+    }
     // (a hand that has let go of the bat, e.g. to fix a glove or the helmet, follows our hand instead)
     const holding = !!this.grip && !!m.bat?.visible && !!m.batAxisLocal;
     const hold = { L: holding && m.gripL !== false, R: holding && m.gripR !== false };

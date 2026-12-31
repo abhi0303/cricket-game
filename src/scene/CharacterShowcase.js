@@ -3,6 +3,7 @@
 //   &t=<seconds>                   freeze time       &q=low|high   geometry quality
 //   &ball=x,y,z                    ball marker in the first batter's local space (+x to the bowler, +z off side)
 //   &aim=1                         steer that batter's shot onto the ball marker (as in a match)
+//   &body=fielder                  the batters wear a rigged model (as in a match) instead of the built-in body
 import * as THREE from 'three';
 import { PlayerModel } from './PlayerModel.js';
 
@@ -55,6 +56,12 @@ export function startShowcase({ stadium, camera, q }) {
   }
   let t = 0;
   reAim();
+  // &body=fielder: the batters wear the rigged model they wear in a match (re-aimed once it's on: it sets the torso)
+  if (q.get('body')) {
+    for (const c of cast) if (c.m.bat) c.m.wearBody(q.get('body'));
+    const wait = () => (bat0.body ? reAim() : setTimeout(wait, 100));
+    wait();
+  }
   window.__showcase = { cast, THREE, set(a, tt) { anim = a; fixedT = tt; reAim(); }, camera };
   return {
     cast,

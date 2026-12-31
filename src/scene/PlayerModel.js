@@ -4,7 +4,7 @@
 // where a clip puts them (strides, pivots, heel lifts), and the swing is steered onto the ball.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { getClip, emptyPose, copyPose, blendPose, JOINTS, CONTACT_T, SWEET, BAT_LEN } from './Animations.js';
+import { getClip, emptyPose, copyPose, blendPose, JOINTS, CONTACT_T, SWEET, BAT_LEN, DEFENCE_AIM } from './Animations.js';
 import { jerseyBackTexture, emblemTexture } from './Textures.js';
 import { BONES, PARENT, OFFSET, LIMB, HIP_HEIGHT, buildBody, buildHelmet, buildCap, buildUmpireHat, buildBatHandle, buildBatBlade, shade } from './CharacterGeometry.js';
 import { ballMaterial, setBallEnvironment, registerBall } from './BallLook.js';
@@ -18,6 +18,23 @@ const DEG = Math.PI / 180;
 // far ahead a step lands (m), and how far through its step one foot is before the other may lift.
 const STEP = { dur: 0.16, lift: 0.07, trail: 0.08, settle: 0.02, over: 0.16, maxLen: 0.42, ahead: 0.16, gate: 0.65 };
 const smooth = u => u * u * (3 - 2 * u);
+const clamp01 = u => Math.min(1, Math.max(0, u));
+/** 0 before a, up to 1 by b, 1 until c, back down to 0 by d (smoothly). */
+const window01 = (t, [a, b, c, d]) => smooth(clamp01((t - a) / (b - a))) * (1 - smooth(clamp01((t - c) / (d - c))));
+// A block on a ball that is getting up (k 0..1 of DEFENCE_AIM.high): the bat lays back about the point that meets the
+// ball (handle towards the bowler, face angled down) and meets it further up the blade, so the hands stay about face
+// high instead of going up over the head.
+function layBack(bat, k, { tilt, up }) {
+  const { H, T, F } = bat;
+  const L = Math.hypot(H[0] - T[0], H[1] - T[1], H[2] - T[2]) || 1;
+  const u = [(H[0] - T[0]) / L, (H[1] - T[1]) / L, (H[2] - T[2]) / L];
+  const P = [H[0] - u[0] * SWEET, H[1] - u[1] * SWEET, H[2] - u[2] * SWEET];
+  const a = k * tilt * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+  const rot = v => [v[0] * c + v[1] * s, v[1] * c - v[0] * s, v[2]];   // about the root's z axis: handle end towards +x
+  for (const Q of [H, T]) { const r = rot([Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]]); for (let i = 0; i < 3; i++) Q[i] = P[i] + r[i]; }
+  const f = rot(F), u2 = rot(u), sh = k * up;
+  for (let i = 0; i < 3; i++) { F[i] = f[i]; H[i] -= u2[i] * sh; T[i] -= u2[i] * sh; }
+}
 const SKINS = ['#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#ffdbac', '#a8714a', '#d9a066', '#6b4127'];
 const HAIR = ['#17110d', '#2b1d14', '#3d2a1a', '#5a3b22', '#8a6238', '#121212', '#6e6e6e'];
 const STYLES = ['short', 'short', 'buzz', 'curly', 'long', 'short', 'bald', 'buzz'];
@@ -348,8 +365,8 @@ export class PlayerModel {
         lift = STEP.lift * Math.sin(Math.PI * f.step.u) * Math.min(1, Math.abs(f.step.to - f.step.from) / 0.1);
       }
       ft[1] += z - s.g;
-      ft[4] = lift;
-      s.applied[side] = z - s.g;
+      ft[4] = (ft[4] || 0) + lift;
+      s.applied[side] = [z - s.g, lift];
     }
   }
 
@@ -358,9 +375,9 @@ export class PlayerModel {
     const a = this.shuf?.applied;
     for (const side of ['L', 'R']) {
       const ft = p['ft' + side];
-      if (!ft) continue;
-      if (a && a[side] != null) ft[1] -= a[side];
-      ft.length = 4;
+      if (!ft || !a?.[side]) continue;
+      ft[1] -= a[side][0];
+      if (ft.length > 4) { ft[4] -= a[side][1]; if (ft[4] < 1e-4) ft.length = 4; }
     }
   }
 
@@ -384,18 +401,47 @@ export class PlayerModel {
     c.sample(CONTACT_T, p);
     if (!p.bat) return null;
     const d = [0, 0, 0];
+    const def = DEFENCE_AIM[clip];
+    const high = def?.high ? clamp01((ball.y - def.high.from) / def.high.span) : 0;
+    const along = SWEET - (high ? high * def.high.up : 0);   // where on the blade the ball is met (from the handle top)
+    let fix = [0, 0];
     for (let it = 0; it < 3; it++) {
       this.setBatAim(clip, d.slice());
+      this.batAim.footFix = fix;
+      this.batAim.high = high;
       c.sample(CONTACT_T, p);
       this.aimBat(p, CONTACT_T);
-      this.apply(p);
+      this.apply(p, { clip, t: CONTACT_T });
       const { h, y, face } = this.batAxisLocal;
       // the ball sits against the face, a ball radius out from the middle of the blade
-      for (let i = 0; i < 3; i++) d[i] += ball.getComponent(i) - face.getComponent(i) * 0.05 - (h.getComponent(i) - y.getComponent(i) * SWEET);
+      for (let i = 0; i < 3; i++) d[i] += ball.getComponent(i) - face.getComponent(i) * 0.05 - (h.getComponent(i) - y.getComponent(i) * along);
       const len = Math.hypot(d[0], d[1], d[2]);
       if (len > maxShift) for (let i = 0; i < 3; i++) d[i] *= maxShift / len;
+      // A block is met in front of the pads: if the front (dodge) foot's pad would be where the bat meets the ball or
+      // holds, that foot lands a little further out of the way (the bat has to stay on the ball).
+      if (def && this.padShape) {
+        this.batAim.d = d.slice();
+        for (const tt of [CONTACT_T, 0.5]) {
+          c.sample(tt, p);
+          this.aimBat(p, tt);
+          this.apply(p, { clip, t: tt, pads: false });
+          const { h: hh, y: yy } = this.batAxisLocal;
+          const fit = { H: hh.toArray(), T: hh.clone().addScaledVector(yy, -BAT_LEN).toArray(), F: [0, 0, 1] };
+          // the pad may only go behind the bat or towards the leg side of it, never out in front of it
+          const f = this.batAxisLocal.face;
+          const allow = v => -v.x * f.x - v.z * f.z <= 0.25 && -v.z <= 0.25;
+          const push = this.keepBatOffPads(fit, 1, [def.dodge], false, allow);
+          if (push.lengthSq() > 1e-8) {
+            fix = [fix[0] - push.x * 1.15, fix[1] - push.z * 1.15];
+            const n = Math.hypot(fix[0], fix[1]), cap = def.dodgeMax;
+            if (n > cap) fix = [fix[0] * cap / n, fix[1] * cap / n];
+          }
+          this.batAim.footFix = fix;
+        }
+      }
     }
     this.setBatAim(clip, d);
+    if (def) { this.batAim.footFix = fix; this.batAim.high = high; }
     this.apply(this.pose);
     return d;
   }
@@ -406,7 +452,7 @@ export class PlayerModel {
     c.sample(t, p);
     if (!p.bat) return null;
     if (this.batAim && this.batAim.clip === clip) this.aimBat(p, t);
-    this.apply(p);
+    this.apply(p, { clip, t });
     const { h, y } = this.batAxisLocal;
     const out = { top: h.clone().addScaledVector(y, -0.3), toe: h.clone().addScaledVector(y, -BAT_LEN) };
     this.apply(this.pose);
@@ -420,7 +466,7 @@ export class PlayerModel {
     this.batAim = null;
     c.sample(CONTACT_T, p);
     if (!p.bat) { this.batAim = keep; return null; }
-    this.apply(p);
+    this.apply(p, { clip, t: CONTACT_T });
     const { h, y } = this.batAxisLocal;
     const out = h.clone().addScaledVector(y, -SWEET);
     this.batAim = keep;
@@ -431,7 +477,18 @@ export class PlayerModel {
   aimBat(p, t) {
     const a = this.batAim;
     if (!p.bat) return;
-    const g = Math.exp(-0.5 * ((t - a.t) / a.sigma) ** 2);
+    // A swing is steered only around contact (a Gaussian in clip time); a defensive block stays where it met the
+    // ball, from the downswing until the batter recovers (DEFENCE_AIM), with the body and feet on the ball's line.
+    const def = DEFENCE_AIM[a.clip];
+    const g = def ? window01(t, def.hold) : Math.exp(-0.5 * ((t - a.t) / a.sigma) ** 2);
+    if (def && a.high) {
+      const k = a.high * g;
+      layBack(p.bat, k, def.high);
+      // the bottom elbow goes out to the off side (from early in the downswing, ahead of the hands going up), so the
+      // forearm stays off the handle as the bat comes down and up to the ball
+      const e = a.high * window01(t, [0.02, 0.1, def.hold[2], def.hold[3]]);
+      if (p.poleR) p.poleR = [p.poleR[0] * (1 - e), p.poleR[1] * (1 - e) - 0.2 * e, p.poleR[2] * (1 - e) + e];
+    }
     let dx = a.d[0] * g, dy = a.d[1] * g, dz = a.d[2] * g;
     if (a.miss && t > a.missT) {
       const k = Math.min(1, (t - a.missT) / 0.05) * Math.exp(-0.5 * ((t - a.t) / (a.sigma * 1.6)) ** 2);
@@ -441,14 +498,37 @@ export class PlayerModel {
     // the body goes with the hands: weight forward/back, bend over a low ball, stand taller for a high one,
     // and stretch further towards a ball well wide of the shot's line
     const wide = Math.max(0, Math.abs(dz) - 0.35) * Math.sign(dz);
-    p.root[0] += dx * 0.35; p.root[1] += Math.min(0.03, dy * 0.45); p.root[2] += dz * 0.3 + wide * 0.5;
+    if (def) {
+      const lim = v => Math.max(-def.max, Math.min(def.max, v));
+      p.root[0] += dx * def.body[0]; p.root[1] += Math.max(-0.07, Math.min(0.03, dy * 0.45)); p.root[2] += lim(dz * def.body[1]);
+      // the feet step to the line as they move and back again as they recover; a foot whose pad would be in the
+      // bat's way goes a little further out of it (footFix, worked out once in aimShot)
+      if (p.legIK > 0.001) {
+        for (const [side, f] of Object.entries(def.feet)) {
+          const ft = p['ft' + side];
+          if (!ft) continue;
+          const w = window01(t, [...f.in, ...f.out]);
+          const fix = side === def.dodge && a.footFix ? a.footFix : [0, 0];
+          ft[0] += (lim(a.d[0] * f.x) + fix[0]) * w;
+          ft[1] += (lim(a.d[2] * f.z) + fix[1]) * w;
+          if (a.high) ft[3] = Math.max(ft[3], a.high * def.high.toes * w);   // up on the toes to a rising ball
+        }
+      }
+    } else {
+      p.root[0] += dx * 0.35; p.root[1] += Math.min(0.03, dy * 0.45); p.root[2] += dz * 0.3 + wide * 0.5;
+    }
     p.torso[0] -= dy * 28;
   }
 
   /** Snap directly to a pose (used by replays). */
   applyPose(p) { copyPose(this.pose, p); this.apply(p); }
 
-  apply(p) {
+  /**
+   * Pose the skeleton (and a worn body). ctx: the clip and clip time the pose is from (default: what is playing),
+   * which decides whether the pads may push the bat (not around contact in a shot, where it is on the ball);
+   * pads: false never.
+   */
+  apply(p, ctx = null) {
     const b = this.b;
     const rot = (bone, r, k = 1) => bone.rotation.set(r[0] * DEG * k, r[1] * DEG * k, r[2] * DEG * k);
     // Hips carry the whole body (root rotation is used for dives).
@@ -484,9 +564,10 @@ export class PlayerModel {
         this.bat.visible = true;
         const fit = this.fitBat(p.bat, wL < 0.5, wR < 0.5);
         // out of the pads; in a shot not around the contact, where the swing is aimed at the ball
-        if (this.padShape) {
-          const shot = this.clip && this.clip.startsWith('shot_');
-          const w = shot ? Math.min(1, Math.max(0, (Math.abs((this.clipT ?? 1) - CONTACT_T) - 0.05) / 0.1)) : 1;
+        if (this.padShape && ctx?.pads !== false) {
+          const clip = ctx ? ctx.clip : this.clip, ct = ctx ? ctx.t : this.clipT;
+          const shot = clip && clip.startsWith('shot_');
+          const w = shot ? Math.min(1, Math.max(0, (Math.abs((ct ?? 1) - CONTACT_T) - 0.05) / 0.1)) : 1;
           if (w > 0) this.keepBatOffPads(fit, w);
         }
         this.placeBat(fit);
@@ -560,47 +641,86 @@ export class PlayerModel {
   }
 
   /**
-   * Keep the blade out of the leg pads: each pad is a box round its shin (padShape, in shin lengths: half its width,
-   * how far it reaches in front of and behind the shin, below the ankle and above it). If the blade (a little
-   * thickened) is inside one, the bat is moved out the shortest way, preferring in front of the pad; the hands go
-   * with it.
+   * Keep the blade out of the leg pads the worn body has on (RiggedBody.pads): each pad is its own box, where the
+   * leg has put it this frame. If the blade (thickened to its width and depth) is inside one, the bat is moved out
+   * along whichever way costs least: in front of a pad, past one of its sides, or (dearest: towards the legs and the
+   * body) behind it, by the distance that clears both pads at once. The hands go with it. Returns the move (root
+   * space); with apply false only works it out. sides: which pads count; allow(dir): which ways (unit, root space).
    */
-  keepBatOffPads(fit, weight = 1) {
-    const ps = this.padShape, root = this.root;
-    const H = _k1.fromArray(fit.H), T = _k2.fromArray(fit.T);
-    const yAx = _k3.copy(H).sub(T).normalize();
-    const shift = _k4.set(0, 0, 0), margin = 0.035;
-    for (let pass = 0; pass < 2; pass++) {
-      for (const side of ['L', 'R']) {
-        const ankle = root.worldToLocal(this.b['foot' + side].getWorldPosition(_k5));
-        const knee = root.worldToLocal(this.b['shin' + side].getWorldPosition(_k6));
-        const len = knee.distanceTo(ankle), up = _k7.copy(knee).sub(ankle).normalize();
-        const fwd = _k8.set(0, 0, 1); fwd.addScaledVector(up, -fwd.dot(up)).normalize();
-        const x = _k9.crossVectors(up, fwd);
-        const need = { front: 0, back: 0, left: 0, right: 0 };
-        let hit = false;
-        for (let i = 0; i <= 8; i++) {
-          const p = _k10.copy(T).addScaledVector(yAx, 0.56 * i / 8).add(shift).sub(ankle);   // toe to the shoulder of the blade
-          const py = p.dot(up), px = p.dot(x), pz = p.dot(fwd);
-          if (py < -ps.below * len || py > ps.top * len) continue;
-          const half = ps.half * len + margin, front = ps.front * len + margin, back = ps.back * len - margin;
-          if (Math.abs(px) >= half || pz >= front || pz <= back) continue;
-          hit = true;
-          need.front = Math.max(need.front, front - pz); need.back = Math.max(need.back, pz - back);
-          need.left = Math.max(need.left, half - px); need.right = Math.max(need.right, px + half);
-        }
-        if (!hit) continue;
-        const best = [['front', fwd, 1, 1], ['back', fwd, -1, 1.6], ['left', x, 1, 1.25], ['right', x, -1, 1.25]]
-          .map(([k, v, s, bias]) => ({ k, v, s, cost: need[k] * bias })).sort((a, b) => a.cost - b.cost)[0];
-        shift.addScaledVector(best.v, best.s * need[best.k]);
+  keepBatOffPads(fit, weight = 1, sides = ['L', 'R'], apply = true, allow = null) {
+    const body = this.body, root = this.root;
+    const shift = _k4.set(0, 0, 0);
+    if (!body?.pads) return shift;
+    body.update({ arms: false });                       // the worn legs and their pads where this pose puts them
+    const box = body.padBox, S = root.getWorldScale(_k9).x;
+    const r = 0.06 * S;                                  // the blade round its centre line (11 cm wide, 8 cm deep), m
+    // H and T only give the bat's direction (keys are interpolated point by point, so mid-swing they can be closer
+    // together than the bat is long): the toe is a bat length down from the top of the handle
+    const H = _k1.fromArray(fit.H), yAx = _k3.fromArray(fit.T).sub(H).negate().normalize();
+    const T = _k2.copy(H).addScaledVector(yAx, -BAT_LEN);
+    const toRoot = _m4.copy(root.matrixWorld).invert();
+    // each pad: its inflated box, the blade samples (toe to the shoulder of the blade) in its own space, its axes
+    let n = 0, inside = false;
+    for (const side of sides) {
+      const pad = body.pads[side];
+      if (!pad) continue;
+      const P = _pads[n++], inv = P.inv.copy(pad.matrixWorld).invert();
+      for (let i = 0; i < 3; i++) { _ax[i].setFromMatrixColumn(pad.matrixWorld, i); P.sc[i] = _ax[i].length(); }
+      P.lo[0] = box.min.x - r / P.sc[0]; P.lo[1] = box.min.y - r / P.sc[1]; P.lo[2] = box.min.z - r / P.sc[2];
+      P.hi[0] = box.max.x + r / P.sc[0]; P.hi[1] = box.max.y + r / P.sc[1]; P.hi[2] = box.max.z + r / P.sc[2];
+      for (let i = 0; i <= 8; i++) {
+        const q = root.localToWorld(P.q[i].copy(T).addScaledVector(yAx, 0.56 * i / 8)).applyMatrix4(inv);
+        if (q.x > P.lo[0] && q.x < P.hi[0] && q.y > P.lo[1] && q.y < P.hi[1] && q.z > P.lo[2] && q.z < P.hi[2]) inside = true;
+      }
+      // the ways out of this pad, in root space: front (its +z), back, and its two sides (bias: how much we mind it)
+      for (let k = 0; k < 4; k++) {
+        const W = P.ways[k], [axis, sg] = WAYS[k];
+        W.dir.copy(_ax[axis]).transformDirection(toRoot).multiplyScalar(sg);
       }
     }
-    if (shift.lengthSq() === 0) return;
+    if (!inside) return shift;
+    // the least-cost way out: for each way, how far along it every sample is clear of every pad (slab intervals)
+    const o = _k5.set(0, 0, 0).applyMatrix4(root.matrixWorld);
+    let best = null, bestT = 0, bestCost = Infinity;
+    for (let pi = 0; pi < n; pi++) for (let k = 0; k < 4; k++) {
+      const W = _pads[pi].ways[k];
+      if (allow && !allow(W.dir)) continue;
+      const dW = _k6.copy(W.dir).transformDirection(root.matrixWorld).multiplyScalar(S).add(o);   // 1 root unit along it
+      let m = 0;
+      for (let pj = 0; pj < n; pj++) {
+        const P = _pads[pj];
+        const D = _k7.copy(dW).applyMatrix4(P.inv).sub(_k8.copy(o).applyMatrix4(P.inv));
+        for (let i = 0; i <= 8; i++) {
+          const q = P.q[i];
+          let t0 = -Infinity, t1 = Infinity;
+          for (let c = 0; c < 3 && t0 < t1; c++) {
+            const qc = q.getComponent(c), dc = D.getComponent(c);
+            if (Math.abs(dc) < 1e-9) { if (qc <= P.lo[c] || qc >= P.hi[c]) t1 = -Infinity; continue; }
+            let ta = (P.lo[c] - qc) / dc, tb = (P.hi[c] - qc) / dc;
+            if (ta > tb) { const x = ta; ta = tb; tb = x; }
+            if (ta > t0) t0 = ta;
+            if (tb < t1) t1 = tb;
+          }
+          if (t0 < t1 && t1 > 0) { _iv[m * 2] = t0; _iv[m * 2 + 1] = t1; m++; }
+        }
+      }
+      // the first distance >= 0 outside every interval (in the order they start)
+      const order = _ord.slice(0, m).sort((x, y) => _iv[x * 2] - _iv[y * 2]);
+      let t = 0;
+      for (const j of order) if (_iv[j * 2] <= t + 1e-6 && _iv[j * 2 + 1] > t) t = _iv[j * 2 + 1];
+      const cost = t * WAYS[k][2];
+      if (cost < bestCost) { bestCost = cost; best = W.dir; bestT = t; }
+    }
+    if (!best) return shift;
+    shift.copy(best).multiplyScalar(bestT + 0.002);
+    if (!apply) return shift;
     shift.multiplyScalar(weight);
     const toeY = T.y + shift.y;
     if (toeY < 0.012) shift.y += 0.012 - toeY;   // and never into the turf
     for (const k of ['H', 'T']) for (let i = 0; i < 3; i++) fit[k][i] += shift.getComponent(i);
+    return shift;
   }
+
 
   placeBat({ H, T, F }) {
     const h = _v1.set(...H), t = _v2.set(...T);
@@ -710,7 +830,14 @@ export class PlayerModel {
 const DOWN = new THREE.Vector3(0, -1, 0);
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3(), _v5 = new THREE.Vector3();
 const _v6 = new THREE.Vector3(), _v7 = new THREE.Vector3(), _v8 = new THREE.Vector3(), _v9 = new THREE.Vector3();
-const _m1 = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _m3 = new THREE.Matrix4();
+const _m1 = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _m3 = new THREE.Matrix4(), _m4 = new THREE.Matrix4();
+const _ax = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+// keepBatOffPads: per pad its inverse matrix, axis scales, inflated box, blade samples and ways out; slab intervals
+const _pads = [0, 1].map(() => ({ inv: new THREE.Matrix4(), sc: [1, 1, 1], lo: [0, 0, 0], hi: [0, 0, 0],
+  q: Array.from({ length: 9 }, () => new THREE.Vector3()), ways: Array.from({ length: 4 }, () => ({ dir: new THREE.Vector3() })) }));
+// [pad axis, sign, cost per metre]: in front of the pad, past either side of it, behind it (towards the legs)
+const WAYS = [[2, 1, 1], [0, 1, 1.25], [0, -1, 1.25], [2, -1, 2]];
+const _iv = new Float64Array(2 * 2 * 9 * 2), _ord = Array.from({ length: 2 * 9 * 2 }, (_, i) => i);
 const _q3 = new THREE.Quaternion(), _q4 = new THREE.Quaternion(), _q5 = new THREE.Quaternion(), _v10 = new THREE.Vector3();
 /** Turn each joint angle of `a` by whole turns to be within half a turn of `b` (so a blend from a to b takes the short way). */
 function nearestAngles(a, b) {

@@ -64,8 +64,9 @@ export function blendPose(out, a, b, t) {
   return out;
 }
 
-// A pose as one flat number vector (for spline interpolation)
-const FLAT_OPT = [['ftL', 4], ['ftR', 4], ['poleL', 3], ['poleR', 3]];
+// A pose as one flat number vector (for spline interpolation). Foot targets carry a fifth value, the whole foot
+// lifted off the grass (a step), when a clip authors one.
+const FLAT_OPT = [['ftL', 5], ['ftR', 5], ['poleL', 3], ['poleR', 3]];
 const ZERO_BAT = { H: [0, 0, 0], T: [0, 0, 0], F: [0, 0, 1] };
 function flatten(p) {
   const a = [];
@@ -73,7 +74,7 @@ function flatten(p) {
   a.push(...p.root, ...p.rootRot, p.legIK || 0);
   const bat = p.bat || ZERO_BAT;
   a.push(...bat.H, ...bat.T, ...bat.F);
-  for (const [k, n] of FLAT_OPT) for (let i = 0; i < n; i++) a.push(p[k] ? p[k][i] : 0);
+  for (const [k, n] of FLAT_OPT) for (let i = 0; i < n; i++) a.push(p[k] ? (p[k][i] ?? 0) : 0);
   return a;
 }
 function unflatten(a, out, like) {
@@ -84,7 +85,11 @@ function unflatten(a, out, like) {
   const H = take(3), T = take(3), F = take(3);
   out.bat = like.bat ? { H, T, F } : null;
   for (const [k, n] of FLAT_OPT) { const v = take(n); out[k] = like[k] ? v : null; }
-  for (const k of ['ftL', 'ftR']) if (out[k]) out[k][3] = Math.max(0, out[k][3]);   // spline overshoot: heels can't go below the sole
+  for (const k of ['ftL', 'ftR']) {
+    if (!out[k]) continue;
+    out[k][3] = Math.max(0, out[k][3]);   // spline overshoot: heels can't go below the sole, feet below the grass
+    if (out[k][4] > 1e-4) out[k][4] = Math.max(0, out[k][4]); else out[k].length = 4;
+  }
   out.legIK = Math.min(1, Math.max(0, out.legIK));
   out.ikL = like.ikL; out.ikR = like.ikR; out.ballHand = like.ballHand;
   return out;
@@ -166,12 +171,12 @@ function walkPose(t, p, period = 1.0) {
 
 // ---------------------------------------------------------------- batting
 // Batter local space: +x points at the bowler, +z at the off side (the way the body faces), y up.
-// Feet are planted with leg IK: FT(x, z, yaw°, heel) — yaw > 0 opens the toes towards the bowler,
-// heel lifts the heel (m) with the toes kept on the grass.
+// Feet are planted with leg IK: FT(x, z, yaw°, heel, lift) — yaw > 0 opens the toes towards the bowler,
+// heel lifts the heel (m) with the toes kept on the grass, lift raises the whole foot (m) as it steps.
 // Bats are authored as BAT(top of the handle, handle direction (toe -> handle), face direction)
 // or BATS(sweet spot, ...); the face defaults to "facing the way the swing travels".
 const DEG = Math.PI / 180;
-const FT = (x, z, yaw = 0, heel = 0) => [x, z, yaw, heel];
+const FT = (x, z, yaw = 0, heel = 0, lift = 0) => (lift ? [x, z, yaw, heel, lift] : [x, z, yaw, heel]);
 const nrm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 export const BAT_LEN = 0.85, SWEET = 0.62;
 function BAT(H, axis, F) {
@@ -245,7 +250,7 @@ export const TRIGGER_LEAD = 0.75;
  * high finish. dir turns the swing plane towards the off side (+) or leg side (-).
  */
 function frontShot({ dir = 0, stride = FT(0.7, 0.15, 32), sweet = [0.8, 0.3, 0.38], axis = [0.02, 1, -0.05], face = [1, 0.05, 0.05],
-  contactBody = {}, finish = 'high', finishBody = {}, through = null, top = null }) {
+  contactBody = {}, finishBody = {}, through = null, top = null }) {
   const R = b => rotBat(b, dir);
   const landing = {
     ...BACKLIFT, ftL: FT(stride[0] * 0.75, stride[1] * 0.8, stride[2] * 0.8, 0.07), ftR: FT(-0.23, 0.06, 2, 0.02),
@@ -257,10 +262,6 @@ function frontShot({ dir = 0, stride = FT(0.7, 0.15, 32), sweet = [0.8, 0.3, 0.3
     root: [0.42, -0.18, 0.06], hips: [0, 14, 0], torso: [36, 4, -20], head: [16, 58, -14],
     bat: BATS(sweet, axis, face), poleL: [1, 0.6, 0.15], poleR: [-0.2, -1, 0.35], ...contactBody,
   };
-  if (finish === 'none') {   // defensive: dead bat, hold the shape
-    const hold = { ...contact, bat: BATS([sweet[0] - 0.03, sweet[1] - 0.02, sweet[2]], axis, face), root: [contact.root[0] - 0.02, contact.root[1], contact.root[2]] };
-    return keyed(1.4, [[0, BACKLIFT], [0.1, landing], [CONTACT_T, contact], [0.34, hold], [0.85, hold], [1.4, { ...hold, ftR: FT(-0.22, 0.05, 8, 0), root: [0.3, -0.14, 0.05], torso: [24, 6, -10], head: [0, 66, -8], bat: BAT([0.55, 0.92, 0.32], [0.2, 1, 0]) }]], { spline: true });
-  }
   const thru = {
     ...contact, ftR: FT(-0.2, 0.05, 20, 0.07), root: [0.44, -0.16, 0.06], torso: [30, 10, -18], head: [8, 54, -12],
     bat: through || R(BAT([0.88, 1.2, 0.33], [-0.6, -0.8, 0.02])), poleL: rotV([1, 0.4, 0.3], dir), poleR: rotV([0.3, -0.8, 0.5], dir),
@@ -275,13 +276,9 @@ function frontShot({ dir = 0, stride = FT(0.7, 0.15, 32), sweet = [0.8, 0.3, 0.3
 
 // Back-foot base: back foot goes back and across, front foot slides back to it.
 const BACKFOOT = { ftR: FT(-0.32, 0.2, -2), ftL: FT(0.1, 0.08, 14, 0.03), root: [-0.13, -0.05, 0.1], hips: [0, 6, 0], torso: [12, 8, -2], head: [-4, 72, -4] };
-function backShot({ sweet = [-0.06, 0.72, 0.42], axis = [0.14, 1, -0.02], face = [1, 0, 0.05], body = {}, follow = null, followBody = {} }) {
+function backShot({ sweet = [-0.06, 0.72, 0.42], axis = [0.14, 1, -0.02], face = [1, 0, 0.05], body = {}, follow, followBody = {} }) {
   const move = { ...BACKLIFT, ...BACKFOOT, ftR: FT(-0.3, 0.17, -2, 0.04), ftL: FT(0.15, 0.06, 13, 0.04), root: [-0.1, -0.04, 0.07], bat: BAT([-0.02, 1.25, 0.3], [0.6, -0.75, 0.1]) };
   const contact = { ...BACKLIFT, ...BACKFOOT, bat: BATS(sweet, axis, face), poleL: [1, 0.7, 0.1], poleR: [-0.3, -1, 0.3], ...body };
-  if (!follow) {
-    const hold = { ...contact, bat: BATS([sweet[0] - 0.02, sweet[1] - 0.02, sweet[2]], axis, face) };
-    return keyed(1.4, [[0, BACKLIFT], [0.1, move], [CONTACT_T, contact], [0.34, hold], [0.85, hold], [1.4, { ...hold, torso: [18, 8, -2], head: [-10, 72, -4], bat: BAT([0.08, 0.98, 0.3], [0.15, 1, 0]) }]], { spline: true });
-  }
   const end = { ...contact, ...followBody, bat: follow };
   return keyed(1.6, [[0, BACKLIFT], [0.1, move], [CONTACT_T, contact], [0.34, { ...end, bat: { H: follow.H.map((v, i) => (v + contact.bat.H[i]) / 2), T: follow.T.map((v, i) => (v + contact.bat.T[i]) / 2), F: follow.F } }], [0.5, end], [1.0, end], [1.6, { ...end, torso: [18, 8, -2], head: [-10, 72, -4], bat: BAT([0.08, 0.98, 0.3], [0.15, 1, 0]) }]], { spline: true });
 }
@@ -301,10 +298,135 @@ function pullShot({ high = false }) {
   return keyed(1.6, [[0, BACKLIFT], [0.1, move], [CONTACT_T, contact], [0.3, thru], [0.48, finish], [1.0, finish], [1.6, { ...finish, hips: [0, 70, 0], torso: [6, 40, 4], bat: BAT([-0.25, 1.05, 0.0], [0.3, 1, 0.2]) }]], { spline: true });
 }
 
+// ---------------------------------------------------------------- defence
+// A defensive stroke is played with a still bat, not a swing. From the backlift the feet move first; the hands lead
+// the bat down close to the body; it arrives just before the ball and stops (the ball is met with the bat at rest,
+// the handle ahead of the blade so the ball goes down), gives a couple of centimetres as the ball hits it (soft
+// hands), and the shape is held, head still, while the ball drops dead. Then the batter steps back into the stance.
+// The bat is met in front of the pads: the front pad is just behind it and inside its line, never in its way, and
+// the hands and elbows stay clear of the body. PlayerModel steers the bat, the body and the feet onto the ball's
+// line together (DEFENCE_AIM), so the shape holds wherever the ball is.
+
+// Forward defence: where the middle of the bat meets a full ball (root space), the handle's lean (toe -> handle)
+// and the face (square to the bowler, angled down). The bat is beside the front pad on its off side and a little
+// ahead of it; the forward lean comes from the hips (pelvis tilted towards the ball), not just the upper back.
+const FD = { sweet: [0.745, 0.25, 0.37], axis: [0.18, 1, -0.03], face: [1, -0.18, 0.02] };
+function forwardDefence() {
+  // 1 ready: the backlift. 2 the front foot lifts and goes towards the pitch of the ball, head and front shoulder
+  // leading; the bat starts down from the backlift
+  const stride = {
+    ...BACKLIFT, ftL: FT(0.3, 0.07, 36, 0.03, 0.06), ftR: FT(-0.25, 0.06, 4, 0.02),
+    root: [0.1, -0.13, 0.01], hips: [6, 12, -6], torso: [22, 4, -6], head: [-2, 68, -6],
+    bat: BAT([0.12, 1.2, 0.32], [0.62, -0.78, -0.08], [0.2, 0.3, 1]), poleL: [1, 0.1, 0.3], poleR: [-0.5, -0.85, 0.15],
+  };
+  // the hands lead the bat down past the back hip, the blade above the bottom forearm (the elbow kept low)
+  const swing = {
+    ...stride, ftL: FT(0.44, 0.08, 54, 0.02, 0.025), root: [0.2, -0.17, 0.03], hips: [11, 19, -11], torso: [23, 9, -6], head: [6, 64, -6],
+    bat: BAT([0.36, 1.08, 0.37], [0.97, 0.12, -0.06], [0.3, -0.25, 1]), poleL: [1, 0.25, 0.3], poleR: [-0.3, -1, 0.25],
+  };
+  // 3 the foot lands toes to mid-off, the knee bends and the weight goes onto it; the hands bring the bat down
+  const land = {
+    ...stride, ftL: FT(0.49, 0.08, 62), ftR: FT(-0.25, 0.05, 12, 0.04),
+    root: [0.28, -0.2, 0.04], hips: [17, 25, -16], torso: [24, 13, -6], head: [12, 62, -6],
+    bat: BAT([0.66, 0.98, 0.37], [0.5, 0.72, -0.04], [1, -0.5, 0.05]), poleL: [1, 0.3, 0.25], poleR: [-0.2, -0.9, 0.45],
+  };
+  // 4 the bat comes to rest beside and just ahead of the front pad as the ball arrives: head over the front knee,
+  // the front elbow up, the bottom hand loose, the back leg long with its heel up
+  const contact = {
+    ...land, ftR: FT(-0.26, 0.04, 20, 0.07),
+    root: [0.34, -0.22, 0.05], hips: [22, 29, -21], torso: [25, 17, -6], head: [20, 58, -6],
+    bat: BATS(FD.sweet, FD.axis, FD.face), poleL: [1, 0.35, 0.25], poleR: [-0.1, -0.85, 0.55],
+  };
+  const arrive = { ...contact, root: [0.33, -0.218, 0.05], bat: BATS([FD.sweet[0] - 0.012, FD.sweet[1] + 0.02, FD.sweet[2]], FD.axis, FD.face) };
+  // 5 the give: the bat goes back a touch with the ball, then the shape is held
+  const give = { ...contact, bat: BATS([FD.sweet[0] - 0.025, FD.sweet[1] - 0.008, FD.sweet[2]], [0.21, 1, -0.03], FD.face) };
+  const hold = { ...give, root: [0.335, -0.218, 0.05], head: [18, 58, -6] };
+  // 6 recovery: weight back and the bat up off the grass, the front foot steps back, settle into the stance
+  const rise = {
+    ...hold, ftR: FT(-0.25, 0.04, 10, 0.03), root: [0.27, -0.19, 0.04], hips: [12, 22, -12], torso: [24, 12, -5], head: [6, 64, -6],
+    bat: BAT([0.84, 0.97, 0.37], [0.14, 1, -0.06], [1, -0.1, 0.1]),
+  };
+  const stepBack = {
+    ...rise, ftL: FT(0.34, 0.07, 28, 0.02, 0.07), ftR: FT(-0.21, 0.02, 0),
+    root: [0.1, -0.16, -0.03], hips: [5, 10, -4], torso: [26, 8, -4], head: [-10, 70, -5],
+    bat: BAT([0.32, 0.92, 0.34], [0.1, 1, -0.12], [0.9, 0, 0.45]), poleL: [0.9, -0.4, 0.25], poleR: [-0.4, -1, 0.15],
+  };
+  const down = { ...GUARD, ftL: FT(0.21, 0.04, 14), root: [-0.01, -0.165, -0.07] };
+  return keyed(1.7, [[0, BACKLIFT], [0.06, stride], [0.1, swing], [0.14, land], [CONTACT_T - 0.03, arrive], [CONTACT_T, contact], [0.28, give],
+    [0.95, hold], [1.08, rise], [1.22, stepBack], [1.36, down], [1.7, GUARD]], { spline: true });
+}
+
+// Back-foot defence: the ball is met level with the body, the bat straight and still under the eyes, on the line of
+// off stump. The weight goes back over the back foot and the front foot comes back towards it, so the bat comes down
+// in front of both pads and outside the front one; the top hand and front elbow are high, the bottom hand loose.
+const BD = { sweet: [0.03, 0.68, 0.4], axis: [0.22, 1, -0.03], face: [1, -0.22, 0.02] };
+function backDefence() {
+  // 1 ready: the backlift. 2 the back foot lifts and goes back and across towards off stump; the hands start up
+  const move = {
+    ...BACKLIFT, ftR: FT(-0.32, 0.12, -2, 0.03, 0.07), ftL: FT(0.15, 0.06, 16, 0.05),
+    root: [-0.1, -0.07, 0.04], hips: [2, 8, -2], torso: [18, 6, -4], head: [-6, 70, -4],
+    bat: BAT([-0.06, 1.24, 0.3], [0.75, -0.62, -0.12], [0.2, 0.3, 1]), poleL: [1, 0.1, 0.3], poleR: [-0.7, -0.6, 0.15],
+  };
+  // 3 the back foot lands and takes the weight; the front foot comes back off the ground. The bat comes down past
+  // the horizontal with the hands low and the bottom elbow tucked down, so the blade passes above it, not through it
+  const swing = {
+    ...move, ftR: FT(-0.37, 0.15, -1, 0.02, 0.03), ftL: FT(0.1, 0.06, 24, 0.05, 0.02), root: [-0.16, -0.05, 0.05], hips: [4, 10, -4],
+    torso: [17, 8, -6], head: [0, 66, -4],
+    bat: BAT([0.03, 1.12, 0.38], [0.75, 0.1, -0.6], [0.55, -0.25, 0.8]), poleL: [1, 0.25, 0.3], poleR: [-0.3, -1, 0.25],
+  };
+  const plant = {
+    ...swing, ftR: FT(-0.4, 0.17, 0), ftL: FT(0.02, 0.06, 32, 0.05, 0.04), root: [-0.22, -0.03, 0.05], hips: [6, 12, -6],
+    torso: [16, 9, -7], head: [6, 64, -4],
+    bat: BAT([0.12, 1.22, 0.39], [0.48, 0.84, -0.2], [0.85, -0.4, 0.35]), poleL: [1, 0.45, 0.2], poleR: [-0.25, -0.9, 0.45],
+  };
+  // 4 contact: tall, weight back, the bat straight down in front of the pads and still, handle ahead of the blade
+  const contact = {
+    ...plant, ftL: FT(-0.06, 0.05, 40, 0.04), root: [-0.26, -0.02, 0.05], hips: [8, 14, -8], torso: [16, 10, -8], head: [12, 62, -4],
+    bat: BATS(BD.sweet, BD.axis, BD.face), poleL: [1, 0.55, 0.15], poleR: [-0.2, -0.8, 0.6],
+  };
+  const arrive = { ...contact, root: [-0.25, -0.022, 0.05], bat: BATS([BD.sweet[0] - 0.01, BD.sweet[1] + 0.025, BD.sweet[2]], BD.axis, BD.face) };
+  // 5 soft hands, then hold
+  const give = { ...contact, bat: BATS([BD.sweet[0] - 0.02, BD.sweet[1] - 0.012, BD.sweet[2]], [0.24, 1, -0.03], BD.face) };
+  const hold = { ...give, root: [-0.265, -0.02, 0.05], head: [10, 62, -4] };
+  // 6 recovery: the front foot steps forward, the back foot comes back to its mark, and down into the stance
+  const frontFwd = {
+    ...hold, ftL: FT(0.1, 0.04, 18, 0.03, 0.06), root: [-0.14, -0.08, 0.01], hips: [4, 8, -3], torso: [20, 8, -4], head: [-6, 70, -4],
+    bat: BAT([0.08, 0.98, 0.36], [0.15, 1, -0.1], [1, -0.1, 0.2]), poleL: [0.9, -0.2, 0.3], poleR: [-0.4, -0.9, 0.3],
+  };
+  const backBack = {
+    ...frontFwd, ftL: FT(0.2, 0.03, 12), ftR: FT(-0.24, 0.06, -3, 0.02, 0.06), root: [-0.05, -0.14, -0.04],
+    hips: [4, 6, 0], torso: [25, 9, -3], head: [-18, 72, -4], bat: BAT([0.02, 0.88, 0.34], [0.14, 1, -0.12], [0.85, 0, 0.5]),
+    poleL: [0.9, -0.6, 0.25], poleR: [-0.4, -1, 0.15],
+  };
+  return keyed(1.7, [[0, BACKLIFT], [0.07, move], [0.1, swing], [0.14, plant], [CONTACT_T - 0.03, arrive], [CONTACT_T, contact], [0.28, give],
+    [0.95, hold], [1.1, frontFwd], [1.26, backBack], [1.42, { ...GUARD, root: [-0.03, -0.165, -0.07] }], [1.7, GUARD]], { spline: true });
+}
+
+/**
+ * How PlayerModel steers a defensive stroke onto the ball (clip times). The bat (and the body, `body`: the share of
+ * the offset along the pitch and across it the hips take) goes to the ball from hold[0] and stays on it from contact
+ * until the recovery (hold[2] .. hold[3]), instead of only around contact as a swing does. Each foot in `feet` goes
+ * to the ball's line as it steps (in) and comes back as it steps back (out), taking shares x, z of the offset (at
+ * most `max` m across); `dodge` is the foot that moves out of the bat's way if its pad would be in it (by at most
+ * `dodgeMax` m: on the back foot the front foot can come right back beside the back one). `high`: from a ball height
+ * `from` (root space) to `from + span` the bat lays back up to `tilt` degrees and meets the ball up to `up` m further
+ * up the blade, and the heels come up to `toes` m, so a rising ball is played with the hands about face high.
+ */
+export const DEFENCE_AIM = {
+  shot_defend: {
+    hold: [0.04, CONTACT_T, 0.98, 1.3], body: [0.45, 0.6],
+    feet: { L: { in: [0.02, 0.13], out: [1.12, 1.3], x: 0.75, z: 0.95 } }, max: 0.32, dodge: 'L', dodgeMax: 0.15,
+  },
+  shot_defendBack: {
+    hold: [0.04, CONTACT_T, 0.98, 1.36], body: [0.5, 0.9],
+    feet: { R: { in: [0.02, 0.12], out: [1.18, 1.36], x: 0.4, z: 0.9 }, L: { in: [0.06, 0.18], out: [1.02, 1.14], x: 0.3, z: 0.7 } },
+    max: 0.45, dodge: 'L', dodgeMax: 0.25, high: { from: 0.85, span: 0.6, tilt: 8, up: 0.24, toes: 0.07 },
+  },
+};
+
 const SHOT_CLIPS = {
-  defend: frontShot({ stride: FT(0.66, 0.14, 26), sweet: [0.74, 0.24, 0.36], axis: [0.14, 1, -0.04], face: [1, -0.25, 0.04], finish: 'none',
-    contactBody: { root: [0.4, -0.19, 0.06], torso: [38, 2, -18], head: [20, 60, -14] } }),
-  defendBack: backShot({ sweet: [-0.04, 0.68, 0.42], axis: [0.22, 1, -0.02], face: [1, -0.15, 0.04] }),
+  defend: forwardDefence(),
+  defendBack: backDefence(),
   straightDrive: frontShot({}),
   coverDrive: frontShot({ dir: 28, stride: FT(0.66, 0.3, 42), sweet: [0.78, 0.3, 0.58], axis: [0.15, 1, -0.12], face: [0.72, 0.05, 0.68],
     contactBody: { torso: [38, 8, -18] }, finishBody: { torso: [16, 30, -10] } }),
