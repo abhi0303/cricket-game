@@ -158,13 +158,26 @@ export function canFormValidXI(squad) {
 const BAT_WEIGHTS = [1, 1, 1, 1, 1, 0.9, 0.5, 0.25, 0.12, 0.06, 0.03];
 const BOWL_WEIGHTS = [1.1, 1.1, 1, 1, 1, 0.35, 0.15, 0.05];
 
-/** How strong an XI looks: batting depth, five good bowlers with some variety, a keeper, fielding. */
-export function xiStrength(players) {
-  const bats = players.map(batScore).sort((a, b) => b - a);
+// What each format looks for when the computer picks for it. Tests want batters who can bat time and
+// bowlers who can bowl long spells and move the ball; T20s (and the short games in Others) want hitters
+// and bowlers who keep it tight. ODIs take the all-round view.
+const T20_PICK = { bat: p => batScore(p) + 0.18 * (p.aggression - 55), bowl: p => bowlScore(p) + 0.12 * (p.bowlAccuracy - 60) };
+const PICK = {
+  odi: { bat: batScore, bowl: bowlScore },
+  test: { bat: p => batScore(p) + 0.12 * (p.timing - p.aggression), bowl: p => bowlScore(p) + 0.08 * (p.bowlStamina + p.bowlMovement - 120) },
+  t20: T20_PICK,
+  other: T20_PICK,
+};
+const pickFor = fmt => PICK[fmt] || PICK.odi;
+
+/** How strong an XI looks for a format: batting depth, five good bowlers with some variety, a keeper, fielding. */
+export function xiStrength(players, fmt = 'odi') {
+  const { bat, bowl } = pickFor(fmt);
+  const bats = players.map(bat).sort((a, b) => b - a);
   let v = bats.reduce((s, x, i) => s + x * (BAT_WEIGHTS[i] ?? 0), 0);
-  const bowlers = players.filter(canBowl).sort((a, b) => bowlScore(b) - bowlScore(a));
+  const bowlers = players.filter(canBowl).sort((a, b) => bowl(b) - bowl(a));
   // A missing bowler is a part-timer from the batting, and they're poor.
-  BOWL_WEIGHTS.forEach((w, i) => { v += w * (bowlers[i] ? bowlScore(bowlers[i]) : i < 5 ? 15 : 0); });
+  BOWL_WEIGHTS.forEach((w, i) => { v += w * (bowlers[i] ? bowl(bowlers[i]) : i < 5 ? 15 : 0); });
   const top = bowlers.slice(0, 5);
   const spin = top.filter(isSpin).length, pace = top.length - spin;
   if (spin >= 1) v += 6;
@@ -176,18 +189,30 @@ export function xiStrength(players) {
   return v;
 }
 
-/** The strongest-looking XI with a wicketkeeper, or null if the squad can't field one. */
-export function autoSelectXI(squad) {
+/**
+ * The strongest-looking XI with a wicketkeeper for a format (T20, ODI, Test or other; ODI by default),
+ * or null if the squad can't field one. With `from` (an XI already picked, say for another format) the
+ * computer starts there and only makes a change that is clearly better (by `margin`), so the side stays
+ * recognisably the same.
+ */
+export function autoSelectXI(squad, fmt = 'odi', { from = null, margin = 0 } = {}) {
+  const { bat, bowl } = pickFor(fmt);
   const pool = squad.filter(p => playerProblems(p).length === 0);
   const keepers = pool.filter(p => p.role === ROLE.WICKETKEEPER);
   if (pool.length < XI_SIZE || !keepers.length) return null;
-  // Start from the best keeper, the five best bowlers and the best batters, then swap players in and
-  // out while that makes the side stronger.
-  const keeper = keepers.slice().sort((a, b) => overallRating(b) - overallRating(a))[0];
-  let xi = [keeper];
-  xi.push(...pool.filter(p => p !== keeper && p.role !== ROLE.BATSMAN && canBowl(p)).sort((a, b) => bowlScore(b) - bowlScore(a)).slice(0, 5));
-  for (const p of pool.filter(p => !xi.includes(p)).sort((a, b) => batScore(b) - batScore(a))) if (xi.length < XI_SIZE) xi.push(p);
-  let best = xiStrength(xi);
+  let xi;
+  const seed = from && from.map(id => pool.find(p => p.id === id)).filter(Boolean);
+  if (seed && seed.length === XI_SIZE && seed.some(p => p.role === ROLE.WICKETKEEPER)) xi = seed;
+  else {
+    // Start from the best keeper, the five best bowlers and the best batters, then swap players in and
+    // out while that makes the side stronger.
+    const keeper = keepers.slice().sort((a, b) => overallRating(b) - overallRating(a))[0];
+    xi = [keeper];
+    xi.push(...pool.filter(p => p !== keeper && p.role !== ROLE.BATSMAN && canBowl(p)).sort((a, b) => bowl(b) - bowl(a)).slice(0, 5));
+    for (const p of pool.filter(p => !xi.includes(p)).sort((a, b) => bat(b) - bat(a))) if (xi.length < XI_SIZE) xi.push(p);
+    margin = 0;
+  }
+  let best = xiStrength(xi, fmt) + margin;
   for (let iter = 0; iter < 40; iter++) {
     let next = null;
     const bench = pool.filter(p => !xi.includes(p));
@@ -196,7 +221,7 @@ export function autoSelectXI(squad) {
         const cand = xi.slice();
         cand[i] = b;
         if (!cand.some(p => p.role === ROLE.WICKETKEEPER)) continue;
-        const v = xiStrength(cand);
+        const v = xiStrength(cand, fmt);
         if (v > best + 1e-9) { best = v; next = cand; }
       }
     }

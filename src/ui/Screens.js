@@ -8,6 +8,8 @@ import {
 import {
   validatePlayingXI, validateSquad, autoSelectXI, reconcileBattingOrder, defaultBattingOrder, generateSquad, newBlankPlayer, MAX_SQUAD, MIN_SQUAD,
 } from '../game/TeamManager.js';
+import { setLineup, useLineup, dropFromLineups, formatsPicked, normalizeLineups } from '../game/Lineups.js';
+import { nationalNamed } from '../game/League.js';
 import {
   FORMATS, formatOf, careerLine, batAverage, strikeRate, highScore, bowlAverage, economy, bestBowling, oversBowled,
 } from '../game/CareerStats.js';
@@ -26,13 +28,13 @@ const COLOR_SWATCHES = ['#14806a', '#1f6feb', '#b3261e', '#5b3fa6', '#e07a1f', '
 function badge(p) { return `<span class="badge ${ROLE_CLASS[p.role]}">${ROLE_SHORT[p.role]}</span>`; }
 function ovr(p) { return `<span class="ovr">${p.overall}</span>`; }
 
-function teamCard(team) {
+function teamCard(team, fmt) {
   const v = validatePlayingXI(team.players, team.xi);
   return `<div class="team-card" style="--c1:${team.primary};--c2:${team.secondary}">
     <button class="tc-arrow" data-go="teamPrev" aria-label="Previous team">‹</button>
     <img src="${emblemDataURL(team, 96)}" alt="" width="64" height="64">
     <div class="tc-info"><div class="tc-label">Playing as</div><div class="tc-name">${esc(team.name)}</div>
-    <div class="tc-sub">${team.players.length} players · XI ${v.ok ? '<b class="ok">ready</b>' : '<b class="bad">needs attention</b>'}</div></div>
+    <div class="tc-sub">${team.players.length} players · ${esc(FORMATS.find(f => f.id === fmt)?.label || '')} XI ${v.ok ? '<b class="ok">ready</b>' : '<b class="bad">needs attention</b>'}</div></div>
     <button class="tc-arrow" data-go="teamNext" aria-label="Next team">›</button></div>`;
 }
 
@@ -43,7 +45,7 @@ export const MainMenu = {
     const saved = app.hasSavedMatch();
     return `<div class="menu-wrap">
       <div class="logo"><span class="l1">LOW-POLY</span><span class="l2">CRICKET</span><span class="l3">World Series</span></div>
-      ${teamCard(app.team)}
+      ${teamCard(app.team, app.format)}
       <nav class="menu-list">
         ${saved ? `<button class="btn primary" data-go="resume">▶ Resume Match <small>${esc(saved)}</small></button>` : ''}
         <button class="btn ${saved ? '' : 'primary'}" data-go="play">Play Match</button>
@@ -70,7 +72,7 @@ export const MainMenu = {
         $(`[data-go="${go}"]`, app.uiRoot)?.focus();
         return;
       }
-      if (go === 'players') { ManagePlayers.state.teamId = app.team.id; ManagePlayers.state.sel = null; }
+      if (go === 'players') Object.assign(ManagePlayers.state, { teamId: app.team.id, sel: null, lfmt: null });
       if (go === 'resume') app.resumeMatch();
       else if (go === 'play') app.playMatch();
       else app.go(go);
@@ -89,7 +91,7 @@ export const CreateTeam = {
       <h1>Create My Team <small>Your own club, alongside the national sides</small></h1>
       <div class="grid2">
         <div class="form">
-          <label>Team name <input id="tname" maxlength="24" value="${esc(t.name)}"></label>
+          <label>Team name <input id="tname" maxlength="24" value="${esc(t.name)}"><small class="field-note bad" id="tname-note" role="status"></small></label>
           <label>Short code (scoreboard) <input id="tshort" maxlength="4" value="${esc(t.short)}"></label>
           <label>Primary (jersey) colour <span class="row"><input type="color" id="c1" value="${t.primary}">${swatches('primary', t.primary)}</span></label>
           <label>Secondary colour <span class="row"><input type="color" id="c2" value="${t.secondary}">${swatches('secondary', t.secondary)}</span></label>
@@ -112,7 +114,11 @@ export const CreateTeam = {
   bind(root, app) {
     const t = app.customTeam;
     const refresh = () => {
-      t.name = $('#tname', root).value.trim() || 'My Team';
+      // A national side's name would make a second copy of that country in every team list.
+      const name = $('#tname', root).value.trim() || 'My Team';
+      const nat = nationalNamed(name);
+      $('#tname-note', root).textContent = nat ? `${nat.name} is already a national side here. Give your club its own name.` : '';
+      if (!nat) t.name = name;
       t.short = ($('#tshort', root).value.trim() || t.name.slice(0, 3)).toUpperCase().slice(0, 4);
       t.primary = $('#c1', root).value; t.secondary = $('#c2', root).value;
       t.emblem = { shape: $('#eshape', root).value, icon: $('#eicon', root).value };
@@ -131,9 +137,10 @@ export const CreateTeam = {
       if (a === 'regen') {
         if (!confirm(`Replace all ${t.players.length} players with a new random squad of 15? Career stats start again from zero.`)) return;
         t.players = generateSquad(new RNG(), { strength: 0.6 });
-        t.xi = autoSelectXI(t.players) || [];
-        t.battingOrder = defaultBattingOrder(t.players, t.xi);
-        app.saveTeam(); toast('New squad generated');
+        t.xi = []; t.battingOrder = []; t.captain = null; t.lineups = null;
+        t.lineups = normalizeLineups(t);                  // a new XI for every format
+        useLineup(t, app.format);
+        app.saveTeam(); toast('New squad generated, with an XI for every format');
       } else if (a === 'save') { refresh(); app.saveTeam(); ManagePlayers.state.teamId = t.id; ManagePlayers.state.sel = null; app.go('players'); }
       else if (a === 'back') { refresh(); app.saveTeam(); app.go('main'); }
     });
@@ -142,34 +149,73 @@ export const CreateTeam = {
 
 // ---------------------------------------------------------------- manage players
 const FILTERS = { all: 'All', batsman: 'Batsmen', wicketkeeper: 'Keepers', allrounder: 'All-rounders', bowler: 'Bowlers', spin: 'Spin', pace: 'Pace', xi: 'In XI' };
+const FMT_SHORT = { t20: 'T20', odi: 'ODI', test: 'Test', other: 'Oth' };
+const fmtLabel = f => FORMATS.find(x => x.id === f)?.label || f;
 
-function teamTabsHTML(app, selId) {
-  return `<div class="team-tabs">${app.teams.map(x => `<button class="chip team-chip ${x.id === selId ? 'sel' : ''}" data-team="${x.id}" style="--c1:${x.primary};--c2:${x.secondary}"><i class="tswatch"></i>${esc(x.name)}${x.id === app.team.id ? ' <small>(you)</small>' : ''}</button>`).join('')}</div>`;
+/**
+ * One segmented tab bar: `items` are [key, label, attrs?]; the selected tab is filled. `attr` names the
+ * data attribute each tab carries (data-team, data-filter …).
+ */
+function segTabs(items, cur, attr, cls = '') {
+  return `<div class="seg ${cls}" role="tablist">${items.map(([k, label, extra = '']) => `<button class="seg-tab ${k === cur ? 'sel' : ''}" role="tab" aria-selected="${k === cur}" data-${attr}="${esc(k)}" ${extra}>${label}</button>`).join('')}</div>`;
 }
 
-function playerCard(p, team, sel, career) {
-  const inXI = team.xi.includes(p.id);
-  return `<button class="pcard ${sel ? 'sel' : ''} ${inXI ? 'in-xi' : ''}" data-pid="${p.id}" style="--c1:${team.primary}">
-    <span class="pc-num">${p.number}</span>${badge(p)}${ovr(p)}
-    <span class="pc-name">${esc(p.name)}${team.captain === p.id ? ' <small class="pc-c">(c)</small>' : ''}</span>
-    <span class="pc-tag">${esc(playerTagline(p))}</span>
-    ${career.m ? `<span class="pc-car">${career.m} M · ${career.runs} runs · ${career.wkts} wkts</span>` : ''}
-    ${inXI ? '<span class="pc-xi">XI</span>' : ''}
-  </button>`;
+// A selected team tab wears the team's colour, with text that reads on it.
+const lum = c => { const v = [1, 3, 5].map(i => parseInt(String(c).slice(i, i + 2), 16) / 255 || 0).map(x => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+function tabColours(team) {
+  const fill = lum(team.primary) > 0.8 ? team.secondary : team.primary;   // a white kit: its trim colour
+  return `--c1:${team.primary};--c2:${team.secondary};--tc:${fill};--tink:${lum(fill) > 0.42 ? '#172B35' : '#FFFFFF'}`;
+}
+
+function teamTabsHTML(app, selId) {
+  return segTabs(app.teams.map(x => [x.id, `<i class="tswatch"></i>${esc(x.name)}${x.id === app.team.id ? ' <small>(you)</small>' : ''}`, `style="${tabColours(x)}"`]), selId, 'team', 'team-tabs');
+}
+
+/** The format tabs for lineups: the one the next match is played in is marked. */
+function formatTabsHTML(app, cur, attr = 'lfmt') {
+  return segTabs(FORMATS.map(f => [f.id, `${f.label}${f.id === app.format ? ' <small class="next">next match</small>' : ''}`, `title="${esc(f.note)}"`]), cur, attr, 'fmt-tabs');
+}
+
+function battingText(p) {
+  if (p.role === 'wicketkeeper' && p.battingStyle === 'tailender') return 'Keeper only';
+  const style = BAT_STYLE_LABELS[p.battingStyle] || '—';
+  // the technique adds something only when it isn't the all-purpose one
+  return p.battingStyle === 'tailender' || !TECHNIQUES[p.technique] || p.technique === 'balanced' ? style : `${style} · ${TECHNIQUES[p.technique].short}`;
+}
+function bowlingText(p) {
+  const b = BOWLING_TYPES[p.bowlingType];
+  if (!b) return '<span class="muted">—</span>';
+  return `${esc(b.label)}${p.role === 'batsman' ? ' <small>part-time</small>' : ''}`;
+}
+
+/** The squad as a list: shirt number, name, the formats they're picked for, how they bat and bowl. */
+function playerListHTML(app, team, list, selId) {
+  const head = `<div class="pl-head" role="row"><span>#</span><span>Name</span><span>Playing XI</span><span class="pl-style"><span>Batting</span><span>Bowling</span></span></div>`;
+  const rows = list.map(p => {
+    const picked = formatsPicked(team, p.id);
+    const xi = FORMATS.map(f => `<i class="fx ${picked.includes(f.id) ? 'on' : ''}" title="${esc(f.label)}: ${picked.includes(f.id) ? 'in the XI' : 'not picked'}">${FMT_SHORT[f.id]}</i>`).join('');
+    return `<button class="prow ${p.id === selId ? 'sel' : ''} ${team.xi.includes(p.id) ? 'in-xi' : ''}" role="row" data-pid="${p.id}" style="--c1:${team.primary}">
+      <span class="pl-num">${p.number}</span>
+      <span class="pl-name"><span class="pl-n">${esc(p.name)}</span>${team.captain === p.id ? ' <small class="pc-c">(c)</small>' : ''}${p.role === 'wicketkeeper' ? ' <small class="pl-wk">(wk)</small>' : ''}</span>
+      <span class="pl-xi" aria-label="Playing XI: ${picked.length ? esc(picked.map(fmtLabel).join(', ')) : 'none'}">${xi}</span>
+      <span class="pl-style"><span class="pl-bat">${esc(battingText(p))}</span><span class="pl-bowl">${bowlingText(p)}</span></span>
+    </button>`;
+  }).join('');
+  return `<div class="plist" role="table">${head}${rows || '<p class="muted pl-empty">No players match this filter.</p>'}</div>`;
 }
 
 /** A player's career in every format, compact enough for the editor panel. */
 function careerMiniHTML(app, p) {
   const rows = [...FORMATS.map(f => [f.label, careerLine(app.careers, p.id, f.id)]), ['All', careerLine(app.careers, p.id, 'all')]];
   return `<div class="career-mini">
-    <table class="cm-tab"><thead><tr><th class="l">Career</th><th>M</th><th>Runs</th><th>HS</th><th>Avg</th><th>SR</th><th>Wkts</th><th>Econ</th><th>BB</th><th>Ct</th></tr></thead>
-    <tbody>${rows.map(([label, l]) => `<tr class="${l.m ? '' : 'zero'} ${label === 'All' ? 'all' : ''}"><td class="l">${label}</td><td>${l.m}</td><td>${l.runs}</td><td>${highScore(l)}</td><td>${batAverage(l)}</td><td>${strikeRate(l)}</td><td>${l.wkts}</td><td>${economy(l)}</td><td>${bestBowling(l)}</td><td>${l.ct + l.st}</td></tr>`).join('')}</tbody></table>
+    <table class="cm-tab"><thead><tr><th class="l">Career</th><th>M</th><th>Runs</th><th>HS</th><th>Avg</th><th>SR</th><th>100s</th><th>50s</th><th>Wkts</th><th>Econ</th><th>BB</th><th>Ct</th></tr></thead>
+    <tbody>${rows.map(([label, l]) => `<tr class="${l.m ? '' : 'zero'} ${label === 'All' ? 'all' : ''}"><td class="l">${label}</td><td>${l.m}</td><td>${l.runs}</td><td>${highScore(l)}</td><td>${batAverage(l)}</td><td>${strikeRate(l)}</td><td>${l.f100}</td><td>${l.f50}</td><td>${l.wkts}</td><td>${economy(l)}</td><td>${bestBowling(l)}</td><td>${l.ct + l.st}</td></tr>`).join('')}</tbody></table>
     ${careerLine(app.careers, p.id, 'all').m ? '' : '<p class="muted cm-note">Starts at zero. Every completed match adds to it (T20, ODI, Test, or Others for 2, 5 and 10 overs).</p>'}
   </div>`;
 }
 
 function editorHTML(app, p) {
-  if (!p) return '<p class="muted">Select a player card to see their career and edit name, role, style and ratings.</p>';
+  if (!p) return '<p class="muted">Select a player to see their career and edit name, role, style and ratings.</p>';
   const opt = (list, cur, labels) => list.map(v => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(labels ? labels[v] : v)}</option>`).join('');
   const bowls = p.role === 'bowler' || p.role === 'allrounder';
   const partTime = p.role === 'batsman';
@@ -232,15 +278,89 @@ function careerTableHTML(app, t, s) {
   <p class="muted cs-note">${played ? 'Click a column to sort, or a name to open the player.' : 'Nobody has played yet: every player starts at zero.'} Stats are added for both teams when a match is complete, in its format: T20 (20 overs), ODI (50), Test, or Others (2, 5 and 10 overs).</p>`;
 }
 
+// ---------------------------------------------------------------- lineups (an XI for each format)
+function compositionPanel(v) {
+  const value = l => (l.mode === 'info' ? `${l.count}` : l.mode === 'range' ? `${l.count} <small>(${l.target})</small>` : `${l.count}/${l.target}${l.mode === 'min' ? ' <small>min</small>' : ''}`);
+  return `<div class="composition">
+    ${v.lines.map(l => `<div class="cline ${l.mode === 'info' ? 'info' : l.ok ? 'ok' : 'bad'}"><span>${esc(l.label)}</span><b>${value(l)}</b></div>`).join('')}
+    ${v.ok ? '<div class="cmsg ok">✔ Playing XI is ready. Any 11 can play, as long as one keeps wicket.</div>' : `<ul class="cmsg bad">${v.errors.map(e => `<li>${esc(e.message)}</li>`).join('')}</ul>`}
+    ${v.ok && v.warnings?.length ? `<ul class="cmsg warn">${v.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+  </div>`;
+}
+
+const ROLE_ORDER = ['wicketkeeper', 'batsman', 'allrounder', 'bowler'];
+
+/**
+ * A team's XI and batting order for one format: the squad to pick from, the XI's make-up and the order.
+ * `extra` goes under the batting order (the field setting, in Team Strategy).
+ */
+function lineupHTML(team, fmt, extra = '') {
+  const l = team.lineups?.[fmt] || { xi: [], battingOrder: [] };
+  const v = validatePlayingXI(team.players, l.xi);
+  const byId = new Map(team.players.map(p => [p.id, p]));
+  const order = reconcileBattingOrder(team.players, l.xi, l.battingOrder).map(id => byId.get(id)).filter(Boolean);
+  const sorted = team.players.slice().sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) || b.overall - a.overall);
+  const label = fmtLabel(fmt);
+  return `<div class="split three lineup" data-lineup="${fmt}">
+    <div class="col">
+      <h3>Squad <button class="btn small" data-act="auto" title="The computer's best XI for ${esc(label)}">Auto-pick ${esc(label)} XI</button></h3>
+      <div class="xi-list">${sorted.map(p => `<button class="xi-row ${l.xi.includes(p.id) ? 'on' : ''}" data-toggle="${p.id}">
+        <span class="tick">${l.xi.includes(p.id) ? '✓' : ''}</span><span class="pc-num">${p.number}</span>${badge(p)}
+        <span class="xi-name">${esc(p.name)}<small>${esc(playerTagline(p))}</small></span>${ovr(p)}</button>`).join('')}</div>
+    </div>
+    <div class="col"><h3>${esc(label)} XI</h3>${compositionPanel(v)}</div>
+    <div class="col">
+      <h3>Batting order</h3>
+      <ol class="order">${order.map((p, i) => `<li><span class="xi-name">${esc(p.name)} <small>${esc(playerTagline(p))}</small></span>
+        <button class="mini" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">▲</button><button class="mini" data-down="${i}" ${i === order.length - 1 ? 'disabled' : ''} aria-label="Move down">▼</button></li>`).join('') || '<li class="muted">Pick players from the squad.</li>'}</ol>
+      ${extra}
+    </div>
+  </div>`;
+}
+
+/**
+ * Clicks inside a lineup editor: pick or drop a player, move one up or down the order, or let the computer
+ * pick. Returns the selector to focus after the change, or null if the click wasn't for the editor.
+ */
+function lineupClick(e, app, team, fmt) {
+  const l = team.lineups?.[fmt] || { xi: [], battingOrder: [] };
+  let focus = null;
+  const tg = e.target.closest('[data-toggle]');
+  const up = e.target.closest('[data-up]'), dn = e.target.closest('[data-down]');
+  if (tg) {
+    const id = tg.dataset.toggle;
+    setLineup(team, fmt, l.xi.includes(id) ? l.xi.filter(x => x !== id) : [...l.xi, id]);
+    focus = `[data-toggle="${id}"]`;
+  } else if (up || dn) {
+    const order = reconcileBattingOrder(team.players, l.xi, l.battingOrder);
+    const i = Number((up || dn).dataset[up ? 'up' : 'down']);
+    const j = up ? i - 1 : i + 1;
+    if (j < 0 || j >= order.length) return null;
+    [order[i], order[j]] = [order[j], order[i]];
+    setLineup(team, fmt, l.xi, order);
+    focus = `[data-${up ? 'up' : 'down'}="${j}"]`;
+  } else if (e.target.closest('[data-act="auto"]')) {
+    const xi = autoSelectXI(team.players, fmt);
+    if (!xi) { toast('No XI possible with this squad: it needs 11 players and a wicketkeeper. Check Manage Players.', 3500, 'bad'); return '[data-act="auto"]'; }
+    setLineup(team, fmt, xi, defaultBattingOrder(team.players, xi));
+    toast(`${esc(fmtLabel(fmt))} XI picked for ${esc(team.name)}`, 1800);
+    focus = '[data-act="auto"]';
+  } else return null;
+  if (fmt === app.format) useLineup(team, fmt);   // the XI the next match is played with
+  app.saveTeam();
+  return focus;
+}
+
 export const ManagePlayers = {
   title: 'Manage Players',
   back: 'main',
-  state: { teamId: null, filter: 'all', sel: null, view: 'players', format: 'all', sort: 'order' },
+  state: { teamId: null, filter: 'all', sel: null, view: 'players', format: 'all', sort: 'order', lfmt: null },
   team(app) { return app.teamById(this.state.teamId) || app.team; },
   html(app) {
     const s = this.state;
     const t = this.team(app);
     s.teamId = t.id;
+    s.lfmt = s.lfmt || app.format;
     const mine = t.id === app.team.id;
     const list = t.players.filter(p => s.filter === 'all' || p.role === s.filter
       || (s.filter === 'spin' && BOWLING_TYPES[p.bowlingType]?.kind === 'spin')
@@ -249,24 +369,28 @@ export const ManagePlayers = {
     const v = validateSquad(t.players);
     const sel = t.players.find(p => p.id === s.sel) || null;
     const full = t.players.length >= MAX_SQUAD;
-    const chips = s.view === 'stats'
-      ? [['all', 'All formats'], ...FORMATS.map(f => [f.id, f.label])].map(([k, l]) => `<button class="chip ${s.format === k ? 'sel' : ''}" data-fmt="${k}">${l}</button>`).join('')
-      : Object.entries(FILTERS).map(([k, l]) => `<button class="chip ${s.filter === k ? 'sel' : ''}" data-filter="${k}">${l}</button>`).join('');
-    return `<div class="panel wide players">
-      <h1>Manage Players <small>${esc(t.name)} · ${t.players.length}/${MAX_SQUAD} players${t.source ? ` · ${esc(t.source)}` : ''}</small></h1>
-      ${teamTabsHTML(app, t.id)}
-      <div class="filters">
-        <span class="view-tabs">${[['players', 'Players'], ['stats', 'Career stats']].map(([k, l]) => `<button class="chip view ${s.view === k ? 'sel' : ''}" data-view="${k}">${l}</button>`).join('')}</span>
-        ${chips}
-        <span class="spacer"></span><button class="btn small" data-act="add" ${full ? 'disabled' : ''} title="${full ? `A squad holds up to ${MAX_SQUAD} players` : 'New players start with zero career stats'}">+ Add player</button></div>
-      ${s.view === 'stats' ? careerTableHTML(app, t, s) : `<div class="split">
-        <div class="cards">${list.map(p => playerCard(p, t, p.id === s.sel, careerLine(app.careers, p.id))).join('') || '<p class="muted">No players match this filter.</p>'}</div>
+    const sub = s.view === 'stats' ? segTabs([['all', 'All formats'], ...FORMATS.map(f => [f.id, f.label])], s.format, 'fmt')
+      : s.view === 'xis' ? formatTabsHTML(app, s.lfmt)
+        : segTabs(Object.entries(FILTERS).map(([k, l]) => [k, k === 'xi' ? `In ${fmtLabel(app.format)} XI` : l]), s.filter, 'filter');
+    let body;
+    if (s.view === 'stats') body = careerTableHTML(app, t, s);
+    else if (s.view === 'xis') body = `<p class="muted lineup-note">Each format keeps its own XI and batting order, and a match plays the one for its format. The <b>${esc(fmtLabel(app.format))}</b> XI plays next (Match Settings: ${app.settings.format === 'test' ? 'Test match' : `${esc(app.settings.overs)} overs`}).</p>${lineupHTML(t, s.lfmt)}`;
+    else body = `<div class="split">
+        ${playerListHTML(app, t, list, s.sel)}
         <div class="side">${editorHTML(app, sel)}
           <div class="validation ${v.ok ? 'ok' : 'bad'}"><h3>${v.ok ? '✔ Squad is valid' : '✖ Squad problems'}</h3>
           ${v.ok ? `<p>${t.players.length} players with unique numbers and a wicketkeeper. ${full ? 'The squad is full.' : `Room for ${MAX_SQUAD - t.players.length} more.`}</p>` : `<ul>${v.errors.slice(0, 8).map(e => `<li>${esc(e.message)}</li>`).join('')}</ul>`}</div>
         </div>
-      </div>`}
-      <div class="actions"><button class="btn primary" data-go="strategy">${mine ? 'Pick playing XI →' : `Play as ${esc(t.name)} · pick XI →`}</button><button class="btn ghost" data-go="main">Back</button></div>
+      </div>`;
+    return `<div class="panel wide players">
+      <h1>Manage Players <small>${esc(t.name)} · ${t.players.length}/${MAX_SQUAD} players${t.source ? ` · ${esc(t.source)}` : ''}</small></h1>
+      ${teamTabsHTML(app, t.id)}
+      <div class="filters">
+        ${segTabs([['players', 'Players'], ['xis', 'Playing XIs'], ['stats', 'Career stats']], s.view, 'view', 'view-seg')}
+        <span class="spacer"></span><button class="btn small" data-act="add" ${full ? 'disabled' : ''} title="${full ? `A squad holds up to ${MAX_SQUAD} players` : 'New players start with zero career stats'}">+ Add player</button></div>
+      <div class="subtabs">${sub}</div>
+      ${body}
+      <div class="actions"><button class="btn primary" data-go="strategy">${mine ? 'Team strategy →' : `Play as ${esc(t.name)} →`}</button><button class="btn ghost" data-go="main">Back</button></div>
     </div>`;
   },
   bind(root, app) {
@@ -280,17 +404,27 @@ export const ManagePlayers = {
       if (vw) { s.view = vw.dataset.view; rerender(`[data-view="${s.view}"]`); return; }
       const fm = e.target.closest('[data-fmt]');
       if (fm) { s.format = fm.dataset.fmt; rerender(`[data-fmt="${s.format}"]`); return; }
+      const lf = e.target.closest('[data-lfmt]');
+      if (lf) { s.lfmt = lf.dataset.lfmt; rerender(`[data-lfmt="${s.lfmt}"]`); return; }
       const so = e.target.closest('[data-sort]');
       if (so) { s.sort = so.dataset.sort; rerender(`[data-sort="${s.sort}"]`); return; }
       const op = e.target.closest('[data-open]');
-      if (op) { s.view = 'players'; s.filter = 'all'; s.sel = op.dataset.open; rerender(`.pcard[data-pid="${s.sel}"]`); return; }
+      if (op) { s.view = 'players'; s.filter = 'all'; s.sel = op.dataset.open; rerender(`.prow[data-pid="${s.sel}"]`); return; }
       const f = e.target.closest('[data-filter]');
       if (f) { s.filter = f.dataset.filter; rerender(`[data-filter="${s.filter}"]`); return; }
-      const c = e.target.closest('.pcard');
-      if (c) { s.sel = c.dataset.pid; rerender(`.pcard[data-pid="${s.sel}"]`); return; }
+      const c = e.target.closest('.prow');
+      if (c) { s.sel = c.dataset.pid; rerender(`.prow[data-pid="${s.sel}"]`); return; }
+      if (s.view === 'xis' && e.target.closest('.lineup')) {
+        const focus = lineupClick(e, app, team(), s.lfmt);
+        if (focus) { app.render(); $(focus, app.uiRoot)?.focus(); }
+        return;
+      }
       const go = e.target.closest('[data-go]');
       if (go) {
-        if (go.dataset.go === 'strategy' && team().id !== app.team.id) { app.setMyTeam(team().id); toast(`You now play as ${esc(team().name)}`); }
+        if (go.dataset.go === 'strategy') {
+          if (team().id !== app.team.id) { app.setMyTeam(team().id); toast(`You now play as ${esc(team().name)}`); }
+          TeamStrategy.state.fmt = s.view === 'xis' ? s.lfmt : null;
+        }
         app.go(go.dataset.go);
         return;
       }
@@ -308,8 +442,7 @@ export const ManagePlayers = {
         if (t.players.length <= MIN_SQUAD) { toast(`A squad needs at least ${MIN_SQUAD} players.`, 3000, 'bad'); return; }
         if (!confirm(`Release ${p.name}?`)) return;
         t.players = t.players.filter(x => x.id !== s.sel);
-        t.xi = t.xi.filter(id => id !== s.sel);
-        t.battingOrder = (t.battingOrder || []).filter(id => id !== s.sel);
+        dropFromLineups(t, s.sel);
         if (t.captain === s.sel) t.captain = null;
         s.sel = null;
         rerender();
@@ -328,8 +461,8 @@ export const ManagePlayers = {
       if (field === 'role' && (p.role === 'bowler' || p.role === 'allrounder') && !p.bowlingType) p.bowlingType = 'medium';
       t.players[i] = normalizePlayer(p);
       if (e.type === 'change' && (field === 'role' || field === 'bowlingType' || field === 'battingStyle' || field === 'name' || field === 'number' || field === 'arType' || field === 'technique')) rerender(`[data-f="${field}"]`);
-      else if (rate) { $('.ovr.big', ed).textContent = t.players[i].overall; const card = $(`.pcard[data-pid="${p.id}"] .ovr`, root); if (card) card.textContent = t.players[i].overall; app.saveTeam(); }
-      else if (field === 'name') { $('.ed-head h2', ed).textContent = t.players[i].name; const card = $(`.pcard[data-pid="${p.id}"] .pc-name`, root); if (card) card.firstChild.textContent = t.players[i].name; app.saveTeam(); }
+      else if (rate) { $('.ovr.big', ed).textContent = t.players[i].overall; app.saveTeam(); }
+      else if (field === 'name') { $('.ed-head h2', ed).textContent = t.players[i].name; const row = $(`.prow[data-pid="${p.id}"] .pl-n`, root); if (row) row.textContent = t.players[i].name; app.saveTeam(); }
     };
     root.addEventListener('input', edit);
     root.addEventListener('change', edit);
@@ -337,72 +470,39 @@ export const ManagePlayers = {
 };
 
 // ---------------------------------------------------------------- team strategy / playing XI
-function compositionPanel(v) {
-  const value = l => (l.mode === 'info' ? `${l.count}` : l.mode === 'range' ? `${l.count} <small>(${l.target})</small>` : `${l.count}/${l.target}${l.mode === 'min' ? ' <small>min</small>' : ''}`);
-  return `<div class="composition">
-    ${v.lines.map(l => `<div class="cline ${l.mode === 'info' ? 'info' : l.ok ? 'ok' : 'bad'}"><span>${esc(l.label)}</span><b>${value(l)}</b></div>`).join('')}
-    ${v.ok ? '<div class="cmsg ok">✔ Playing XI is ready. Any 11 can play, as long as one keeps wicket.</div>' : `<ul class="cmsg bad">${v.errors.map(e => `<li>${esc(e.message)}</li>`).join('')}</ul>`}
-    ${v.ok && v.warnings?.length ? `<ul class="cmsg warn">${v.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
-  </div>`;
-}
-
 export const TeamStrategy = {
   title: 'Team Strategy',
   back: 'main',
+  state: { fmt: null },
+  /** Opens on the format of the next match unless the way in chose one. */
+  enter(app) { if (!this.state.fmt) this.state.fmt = app.format; },
+  leave() { this.state.fmt = null; },
   html(app) {
     const t = app.team;
-    t.battingOrder = reconcileBattingOrder(t.players, t.xi.filter(id => t.players.some(p => p.id === id)), t.battingOrder);
+    const fmt = this.state.fmt || app.format;
     const v = validatePlayingXI(t.players, t.xi);
-    const byId = new Map(t.players.map(p => [p.id, p]));
-    const order = t.battingOrder.filter(id => t.xi.includes(id)).map(id => byId.get(id)).filter(Boolean);
-    const sorted = t.players.slice().sort((a, b) => ['wicketkeeper', 'batsman', 'allrounder', 'bowler'].indexOf(a.role) - ['wicketkeeper', 'batsman', 'allrounder', 'bowler'].indexOf(b.role) || b.overall - a.overall);
+    const field = `<h3>Field setting when bowling</h3>
+      <select id="fieldApproach">${[['auto', 'Captain decides (by situation)'], ['attacking', 'Attacking (slips, close catchers)'], ['balanced', 'Balanced'], ['defensive', 'Defensive (protect the boundary)']].map(([k, l]) => `<option value="${k}" ${t.strategy.fieldApproach === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <p class="muted">You can still change the field and bowler at the start of every over.</p>`;
+    const next = fmtLabel(app.format);
     return `<div class="panel wide strategy">
-      <h1>Team Strategy <small>${esc(t.name)} · any 11 from ${t.players.length}, one keeps wicket</small></h1>
-      <div class="split three">
-        <div class="col">
-          <h3>Squad <button class="btn small" data-act="auto">Auto-pick best XI</button></h3>
-          <div class="xi-list">${sorted.map(p => `<button class="xi-row ${t.xi.includes(p.id) ? 'on' : ''}" data-toggle="${p.id}">
-            <span class="tick">${t.xi.includes(p.id) ? '✓' : ''}</span><span class="pc-num">${p.number}</span>${badge(p)}
-            <span class="xi-name">${esc(p.name)}<small>${esc(playerTagline(p))}</small></span>${ovr(p)}</button>`).join('')}</div>
-        </div>
-        <div class="col"><h3>Your XI</h3>${compositionPanel(v)}</div>
-        <div class="col">
-          <h3>Batting order</h3>
-          <ol class="order">${order.map((p, i) => `<li><span class="xi-name">${esc(p.name)} <small>${esc(playerTagline(p))}</small></span>
-            <button class="mini" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">▲</button><button class="mini" data-down="${i}" ${i === order.length - 1 ? 'disabled' : ''} aria-label="Move down">▼</button></li>`).join('')}</ol>
-          <h3>Field setting when bowling</h3>
-          <select id="fieldApproach">${[['auto', 'Captain decides (by situation)'], ['attacking', 'Attacking (slips, close catchers)'], ['balanced', 'Balanced'], ['defensive', 'Defensive (protect the boundary)']].map(([k, l]) => `<option value="${k}" ${t.strategy.fieldApproach === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <p class="muted">You can still change the field and bowler at the start of every over.</p>
-        </div>
-      </div>
-      <div class="actions"><button class="btn primary" data-act="play" ${v.ok ? '' : 'disabled'} title="${v.ok ? '' : esc(v.errors[0]?.message || '')}">Play Match →</button><button class="btn ghost" data-act="back">Back</button></div>
+      <h1>Team Strategy <small>${esc(t.name)} · an XI for each format, any 11 from ${t.players.length}, one keeps wicket</small></h1>
+      <div class="subtabs">${formatTabsHTML(app, fmt, 'sfmt')}</div>
+      ${lineupHTML(t, fmt, field)}
+      <div class="actions"><button class="btn primary" data-act="play" ${v.ok ? '' : 'disabled'} title="${v.ok ? `Plays the ${esc(next)} XI` : esc(`${next} XI: ${v.errors[0]?.message || ''}`)}">Play Match → <small>${esc(next)} XI</small></button><button class="btn ghost" data-act="back">Back</button></div>
     </div>`;
   },
   bind(root, app) {
     const t = app.team;
-    const re = (sel) => { app.saveTeam(); app.render(); if (sel) $(sel)?.focus(); };
     root.addEventListener('click', e => {
-      const tg = e.target.closest('[data-toggle]');
-      if (tg) {
-        const id = tg.dataset.toggle;
-        t.xi = t.xi.includes(id) ? t.xi.filter(x => x !== id) : [...t.xi, id];
-        re(`[data-toggle="${id}"]`); return;
-      }
-      const up = e.target.closest('[data-up]'), dn = e.target.closest('[data-down]');
-      if (up || dn) {
-        const order = t.battingOrder.filter(id => t.xi.includes(id));
-        const i = Number((up || dn).dataset[up ? 'up' : 'down']);
-        const j = up ? i - 1 : i + 1;
-        [order[i], order[j]] = [order[j], order[i]];
-        t.battingOrder = order;
-        re(`[data-${up ? 'up' : 'down'}="${j}"]`); return;
+      const sf = e.target.closest('[data-sfmt]');
+      if (sf) { this.state.fmt = sf.dataset.sfmt; app.render(); $(`[data-sfmt="${this.state.fmt}"]`, app.uiRoot)?.focus(); return; }
+      if (e.target.closest('.lineup')) {
+        const focus = lineupClick(e, app, t, this.state.fmt || app.format);
+        if (focus) { app.render(); $(focus, app.uiRoot)?.focus(); return; }
       }
       const a = e.target.closest('[data-act]')?.dataset.act;
-      if (a === 'auto') {
-        const xi = autoSelectXI(t.players);
-        if (!xi) { toast('No XI possible with this squad: it needs 11 players and a wicketkeeper. Check Manage Players.', 3500, 'bad'); return; }
-        t.xi = xi; t.battingOrder = defaultBattingOrder(t.players, xi); re();
-      } else if (a === 'play') app.playMatch();
+      if (a === 'play') app.playMatch();
       else if (a === 'back') app.go('main');
     });
     root.addEventListener('change', e => { if (e.target.id === 'fieldApproach') { t.strategy.fieldApproach = e.target.value; app.saveTeam(); } });
@@ -422,7 +522,7 @@ export const MatchSetup = {
       <div class="grid3">
         <label>Your team ${sel('myTeam', app.teams.map(t => [t.id, t.name]), app.team.id)}</label>
         <label>Opponent ${sel('opponent', [['random', 'Random team'], ...app.teams.filter(t => t.id !== app.team.id).map(t => [t.id, t.name])], s.opponent)}</label>
-        <label>Format ${sel('overs', [[2, '2 overs'], [5, '5 overs'], [10, '10 overs'], [20, '20 overs (T20)'], [50, '50 overs (ODI)'], ['test', 'Test match (5 days, 90 overs a day)']], s.format === 'test' ? 'test' : s.overs)}<small class="muted">Career stats: ${FORMATS.find(f => f.id === formatOf(s)).label}</small></label>
+        <label>Format ${sel('overs', [[2, '2 overs'], [5, '5 overs'], [10, '10 overs'], [20, '20 overs (T20)'], [50, '50 overs (ODI)'], ['test', 'Test match (5 days, 90 overs a day)']], s.format === 'test' ? 'test' : s.overs)}<small class="muted">Plays your ${FORMATS.find(f => f.id === formatOf(s)).label} XI · career stats: ${FORMATS.find(f => f.id === formatOf(s)).label}</small></label>
         <label>Free hit after a no-ball ${sel('freeHit', [['true', 'On'], ['false', 'Off']], String(s.freeHit !== false))}${s.format === 'test' ? '<small class="muted">Not used in Tests</small>' : ''}</label>
         <label>Difficulty ${sel('difficulty', Object.entries(DIFFICULTY).map(([k, d]) => [k, d.label]), s.difficulty)}</label>
         <label>Stadium ${sel('stadium', Object.entries(STADIUMS).map(([k, d]) => [k, d.label]), s.stadium)}</label>
@@ -440,7 +540,7 @@ export const MatchSetup = {
         <label>Touch controls ${sel('touch', [['auto', 'Auto (touch screens)'], ['on', 'On'], ['off', 'Off']], s.touch || 'auto')}</label>
         <label class="slider">Volume <input type="range" id="volume" min="0" max="1" step="0.05" value="${s.volume}"></label>
       </div>
-      ${v.ok ? '' : `<div class="validation bad"><h3>${esc(app.team.name)}'s playing XI isn't ready</h3><p>${esc(v.errors[0].message)}</p><button class="btn small" data-go="strategy">Fix in Team Strategy</button></div>`}
+      ${v.ok ? '' : `<div class="validation bad"><h3>${esc(app.team.name)}'s ${esc(FORMATS.find(f => f.id === formatOf(s)).label)} XI isn't ready</h3><p>${esc(v.errors[0].message)}</p><button class="btn small" data-go="strategy">Fix in Team Strategy</button></div>`}
       <div class="actions">
         <button class="btn primary" data-act="start" ${v.ok ? '' : 'disabled'}>Start Match →</button>
         <button class="btn" data-act="save">Save settings</button>
@@ -455,7 +555,9 @@ export const MatchSetup = {
       if (my !== app.team.id) app.setMyTeam(my);
       for (const k of ['overs', 'difficulty', 'opponent', 'stadium', 'timeOfDay', 'tossMode', 'battingCamera', 'bowlingCamera', 'quality', 'hints', 'touch']) s[k] = $('#' + k, root).value;
       // the format list mixes over counts with the Test option
+      const was = app.format;
       if (s.overs === 'test') { s.format = 'test'; s.overs = 20; } else { s.format = 'limited'; s.overs = Number(s.overs); }
+      if (app.format !== was) { app.useFormatLineups(); app.opponent = null; }   // every team plays its XI for the new format
       if (s.opponent === app.team.id) s.opponent = 'random';
       for (const k of ['assistRunning', 'autoReplay', 'cinematics', 'aimMarker', 'sound', 'freeHit']) s[k] = $('#' + k, root).value === 'true';
       s.volume = Number($('#volume', root).value);
@@ -574,7 +676,7 @@ const TUTORIAL = {
   </ol>`,
   bowling: `<ol>
     <li>The camera is behind your bowler. Pick a <b>speed</b> (Faster / Slower, from 70 to 150 km/h — what your bowler can reach depends on their type, pace rating and tiredness) and a <b>length</b>: Yorker, Full Toss, Full, Good, Back of a Length, Short of a Length, Short Ball or Bouncer.</li>
-    <li>The yellow band shows where that length pitches. Up/down moves the marker inside the band, left/right changes the line. From over the wicket the ball angles in, so pitch short balls on an off-stump line to target the body.</li>
+    <li>The red band shows where that length pitches and the red-and-white target is your aim. Up/down moves the target inside the band, left/right changes the line. From over the wicket the ball angles in, so pitch short balls on an off-stump line to target the body.</li>
     <li>Pick a variation (seam, out/inswing; off break, arm ball, leg break, googly, flighted, flatter). A big drop in pace from your usual speed is a disguised slower ball.</li>
     <li><b>Hold</b> Bowl to start the run-up — the meter fills. <b>Release</b> in the green zone for a perfect delivery. Release too late and you'll overstep for a no-ball.</li>
     <li>Hold Power (right trigger / Shift) for extra pace at the cost of accuracy and stamina.</li>
@@ -596,7 +698,7 @@ export const Controls = {
     return `<div class="panel wide controls">
       <h1>Controls &amp; Tutorial</h1>
       <div class="pad-status ${app.input.pad.connected ? 'on' : ''}">${app.input.pad.connected ? `🎮 Connected: ${esc(app.input.pad.id.slice(0, 60))} (${style === 'ps' ? 'PlayStation' : 'Xbox'} layout)` : 'No controller detected — plug in or pair a USB/Bluetooth controller and press any button. Keyboard always works.'}</div>
-      <div class="filters">${tabs.map(t => `<button class="chip ${s.tab === t ? 'sel' : ''}" data-tab="${t}">${PROFILE_LABELS[t]}</button>`).join('')}</div>
+      <div class="subtabs">${segTabs(tabs.map(t => [t, PROFILE_LABELS[t]]), s.tab, 'tab')}</div>
       <div class="split">
         <table class="binds"><thead><tr><th>Action</th><th>Keyboard</th><th>Controller</th></tr></thead><tbody>
           ${s.tab === 'batting' || s.tab === 'bowling' ? `<tr><td>${s.tab === 'batting' ? 'Shot direction / footwork' : 'Aim line &amp; length'}</td><td>${s.tab === 'batting' ? 'W A S D (↑ ↓)' : 'W A S D / Arrows'}</td><td>${s.tab === 'batting' ? 'Left stick / D-pad ↑ ↓' : 'Left stick / D-pad'}</td></tr>` : ''}

@@ -4,13 +4,17 @@ import { esc, toast, moveFocus, adjustFocused, glyph } from '../ui/UI.js';
 import { MatchController } from './MatchController.js';
 import { NetsController } from './NetsController.js';
 import { MatchEngine } from './MatchEngine.js';
-import { validatePlayingXI, autoSelectXI, reconcileBattingOrder } from './TeamManager.js';
-import { loadTeams, pickOpponent } from './League.js';
-import { applyMatch, emptyCareers } from './CareerStats.js';
+import { validatePlayingXI, createDefaultUserTeam } from './TeamManager.js';
+import { loadTeams, pickOpponent, resolveTeamId, cleanTeam } from './League.js';
+import { applyMatch, emptyCareers, formatOf } from './CareerStats.js';
+import { normalizeLineups, useLineup } from './Lineups.js';
 import { Storage, DEFAULT_SETTINGS } from '../utils/Storage.js';
 import { RNG } from '../utils/Random.js';
 import { DemoController } from './DemoController.js';
 import { ACTION_LABELS, bindingsForSave } from '../controls/Bindings.js';
+
+// A match keeps the XI it is played with, not the lineups for other formats.
+const withoutLineups = ({ lineups, ...team }) => team;
 
 export class GameManager {
   constructor(deps) {
@@ -38,16 +42,41 @@ export class GameManager {
   }
 
   // ------------------------------------------------------------------ persistence
-  /** Every team: your club (from the old single-team save on first run) and the national sides. */
+  /**
+   * Every team: your club (from the old single-team save on first run) and the national sides, each
+   * playing its lineup for the format in Match Settings.
+   */
   loadTeams() {
-    const teams = loadTeams(Storage.get('teams'), Storage.get('team'), new RNG());
+    const saved = Storage.get('teams');
+    const teams = loadTeams(saved, Storage.get('team'), new RNG(), { format: this.format });
+    // A club dropped as a copy of a national side: play as (or against) that side instead.
+    const s = this.settings;
+    const mine = resolveTeamId(s.myTeam, teams, saved);
+    const opp = s.opponent === 'random' ? 'random' : resolveTeamId(s.opponent, teams, saved);
+    if (mine !== s.myTeam || opp !== s.opponent) {
+      s.myTeam = mine ?? teams[0].id;
+      s.opponent = opp && opp !== s.myTeam ? opp : 'random';
+      Storage.set('settings', s);
+    }
     Storage.set('teams', teams);
     return teams;
   }
+  /** The format of the next match (T20, ODI, Test or other): which lineup every team plays. */
+  get format() { return formatOf(this.settings); }
+  /** After the format changes: every team switches to its XI for it. */
+  useFormatLineups() { for (const t of this.teams) useLineup(t, this.format); }
   /** The team you play as (chosen in Match Settings). */
   get team() { return this.teams.find(t => t.id === this.settings.myTeam) || this.teams[0]; }
-  /** Your own club: the team Create My Team edits. */
-  get customTeam() { return this.teams.find(t => !t.national) || this.teams[0]; }
+  /** Your own club: the team Create My Team edits (null until there is one). */
+  get customTeam() { return this.teams.find(t => !t.national) || null; }
+  /** Your club, made now if you have none (it goes first in the list). */
+  ensureCustomTeam() {
+    if (this.customTeam) return this.customTeam;
+    const club = cleanTeam(createDefaultUserTeam(new RNG()), this.format);
+    this.teams.unshift(club);
+    this.saveTeam();
+    return club;
+  }
   teamById(id) { return this.teams.find(t => t.id === id) || null; }
   setMyTeam(id) {
     if (!this.teamById(id)) return;
@@ -98,8 +127,10 @@ export class GameManager {
   // ------------------------------------------------------------------ screens
   go(name) {
     if (name === 'players' || name === 'strategy') this.ensureXIShape();
+    if (name === 'create') this.ensureCustomTeam();
     if (name !== 'toss') { if (SCREENS.toss) SCREENS.toss.state = null; }
     if (name === 'setup' || name === 'main') this.opponent = null;
+    if (name !== this.screen) { SCREENS[this.screen]?.leave?.(this); SCREENS[name]?.enter?.(this); }
     this.screen = name;
     this.render();
     const first = this.uiRoot.querySelector('.btn.primary:not([disabled]), button:not([disabled])');
@@ -120,11 +151,11 @@ export class GameManager {
     fresh.classList.remove('hidden');
   }
 
+  /** Your team's lineups with released players taken out and an empty one picked again, then the XI for this format. */
   ensureXIShape() {
     const t = this.team;
-    t.xi = t.xi.filter(id => t.players.some(p => p.id === id));
-    if (!t.xi.length) t.xi = autoSelectXI(t.players) || [];
-    t.battingOrder = reconcileBattingOrder(t.players, t.xi, t.battingOrder);
+    t.lineups = normalizeLineups(t);
+    useLineup(t, this.format);
   }
 
   playMatch() {
@@ -152,7 +183,7 @@ export class GameManager {
     let engine;
     try {
       engine = new MatchEngine({
-        teams: [{ ...this.team, isUser: true }, { ...opp, isUser: false }],
+        teams: [{ ...withoutLineups(this.team), isUser: true }, { ...withoutLineups(opp), isUser: false }],
         config: { format: this.settings.format === 'test' ? 'test' : 'limited', overs: Number(this.settings.overs) || 5, freeHit: this.settings.freeHit !== false, difficulty: this.settings.difficulty, stadium: this.settings.stadium, timeOfDay: this.settings.timeOfDay },
         toss,
       });

@@ -21,7 +21,7 @@ export const DEFAULT_SETTINGS = {
   difficulty: 'normal',
   stadium: 'harbour',
   timeOfDay: 'day',
-  myTeam: null,           // id of the team you play as (null: your own club)
+  myTeam: null,           // id of the team you play as (null: the first team in the list)
   opponent: 'random',     // a team id, or 'random'
   tossMode: 'coin',
   userBatsFirst: true,

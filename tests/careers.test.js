@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nationalTeams, loadTeams, pickOpponent, kitsClash, cleanTeam } from '../src/game/League.js';
+import { nationalTeams, loadTeams, pickOpponent, kitsClash, cleanTeam, resolveTeamId, nationalNamed } from '../src/game/League.js';
+import { LINEUP_FORMATS, normalizeLineups, useLineup, setLineup, dropFromLineups, formatsPicked } from '../src/game/Lineups.js';
+import { autoSelectXI } from '../src/game/TeamManager.js';
 import { NATIONAL_CODES } from '../src/game/NationalTeams.js';
 import { validatePlayingXI, validateSquad, createDefaultUserTeam, newBlankPlayer, MAX_SQUAD } from '../src/game/TeamManager.js';
 import { MatchEngine, bowlersNeeded } from '../src/game/MatchEngine.js';
@@ -73,9 +75,87 @@ test('loading teams: the old single team becomes your club, the nationals are ad
   assert.equal(ind2.players.find(p => p.id === 'ind-virat-kohli').name, 'King Kohli');
   assert.equal(ind2.players.length, 16);
   assert.ok(again.some(t => t.national === 'SL'));
-  // No club in the save: a new one is made, first in the list.
+  // No club in the save: none is forced back (Create My Team makes one when you want it).
   const noClub = loadTeams(saved.filter(t => t.national), null, new RNG(1));
-  assert.equal(noClub[0].national, undefined);
+  assert.equal(noClub.length, 7);
+  assert.ok(noClub.every(t => t.national));
+});
+
+test('a club named after a national side is dropped, and settings pointing at it move to that side', () => {
+  const club = { ...createDefaultUserTeam(new RNG(5)), name: ' india ', primary: '#1f5fd1' };
+  // A save from before the national sides came in, where the club was made into India.
+  const saved = JSON.parse(JSON.stringify([club, ...nationalTeams()]));
+  assert.equal(saved.filter(t => t.name.trim().toLowerCase() === 'india').length, 2);
+  const teams = loadTeams(saved, null);
+  assert.equal(teams.length, 7);
+  assert.equal(teams.filter(t => t.name === 'India').length, 1);
+  assert.equal(resolveTeamId(club.id, teams, saved), 'nat-ind');
+  assert.equal(resolveTeamId('nat-aus', teams, saved), 'nat-aus');
+  assert.equal(resolveTeamId('gone', teams, saved), null);
+  // Any other club name stays, and only national names are taken.
+  assert.equal(nationalNamed('Sri lanka').national, 'SL');
+  assert.equal(nationalNamed('My Cricket Club'), null);
+  const mcc = loadTeams(JSON.parse(JSON.stringify(loadTeams(null, createDefaultUserTeam(new RNG(6))))), null);
+  assert.equal(mcc.length, 8);
+});
+
+test('every team keeps an XI for each format, and the one in play follows the format', () => {
+  const teams = loadTeams(null, createDefaultUserTeam(new RNG(7)), new RNG(7), { format: 't20' });
+  for (const t of teams) {
+    assert.deepEqual(Object.keys(t.lineups).sort(), [...LINEUP_FORMATS].sort());
+    for (const f of LINEUP_FORMATS) {
+      const l = t.lineups[f];
+      assert.equal(validatePlayingXI(t.players, l.xi).ok, true, `${t.name} ${f}`);
+      assert.deepEqual([...l.battingOrder].sort(), [...l.xi].sort());
+    }
+    assert.deepEqual(t.xi, t.lineups.t20.xi);
+  }
+  // A national squad's named XI is the lineup for the format it was named for.
+  const ind = teams.find(t => t.national === 'IND');
+  const named = nationalTeams().find(t => t.national === 'IND').xi;
+  assert.deepEqual([...ind.lineups.odi.xi].sort(), [...named].sort());
+  const nz = teams.find(t => t.national === 'NZ');
+  assert.deepEqual([...nz.lineups.test.xi].sort(), [...nationalTeams().find(t => t.national === 'NZ').xi].sort());
+  // Changing one format's XI leaves the others alone; switching format swaps the XI in play.
+  const odi = ind.lineups.odi.xi.slice();
+  const bench = ind.players.find(p => !ind.lineups.test.xi.includes(p.id) && p.role !== 'wicketkeeper');
+  const out = ind.lineups.test.xi.find(id => ind.players.find(p => p.id === id).role === 'batsman');
+  setLineup(ind, 'test', [...ind.lineups.test.xi.filter(id => id !== out), bench.id]);
+  assert.ok(ind.lineups.test.xi.includes(bench.id));
+  assert.deepEqual(ind.lineups.odi.xi, odi);
+  useLineup(ind, 'test');
+  assert.ok(ind.xi.includes(bench.id));
+  assert.ok(formatsPicked(ind, bench.id).includes('test'));
+  // Saved and loaded again, the lineups come back as they were.
+  const again = loadTeams(JSON.parse(JSON.stringify(teams)), null, new RNG(1), { format: 'test' });
+  const ind2 = again.find(t => t.national === 'IND');
+  assert.deepEqual(ind2.lineups.test.xi, ind.lineups.test.xi);
+  assert.deepEqual(ind2.xi, ind.lineups.test.xi);
+  // A released player leaves every lineup.
+  dropFromLineups(ind2, bench.id);
+  for (const f of LINEUP_FORMATS) assert.ok(!ind2.lineups[f].xi.includes(bench.id));
+  assert.ok(!ind2.xi.includes(bench.id));
+  // An old save without lineups: the XI it had stays for the format being played, the rest are picked.
+  const old = { ...createDefaultUserTeam(new RNG(9)) };
+  const mine = old.xi.slice();
+  const l = normalizeLineups(old, 'other');
+  assert.deepEqual(l.other.xi, mine);
+});
+
+test('the computer picks for the format: hitters for T20, batters who bat time for Tests', () => {
+  const squad = createDefaultUserTeam(new RNG(11)).players.map(p => ({ ...p }));
+  // Two batters alike but for how they bat: one slogs, one bats time.
+  const bats = squad.filter(p => p.role === 'batsman');
+  Object.assign(bats[0], { batting: 70, timing: 62, aggression: 92 });
+  Object.assign(bats[1], { batting: 70, timing: 72, aggression: 30 });
+  for (const b of bats.slice(2)) Object.assign(b, { batting: 90, timing: 90 });
+  const norm = squad.map(normalizePlayer);
+  const t20 = autoSelectXI(norm, 't20'), test = autoSelectXI(norm, 'test');
+  assert.equal(validatePlayingXI(norm, t20).ok, true);
+  assert.equal(validatePlayingXI(norm, test).ok, true);
+  const score = (xi, id) => xi.includes(id);
+  assert.ok(!score(t20, bats[1].id) || score(t20, bats[0].id), 'T20 prefers the hitter');
+  assert.ok(!score(test, bats[0].id) || score(test, bats[1].id), 'Tests prefer the batter who bats time');
 });
 
 test('a cleaned team drops XI players who have left the squad', () => {

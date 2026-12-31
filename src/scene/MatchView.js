@@ -79,16 +79,25 @@ export class MatchView {
     this.pitchMark.position.y = 0.02;
     this.frame.add(this.pitchMark);
 
-    // Bowling aim marker
+    // Bowling aim marker: bright red with a white rim, so it reads on the light pitch
+    const AIM_RED = '#ff1f3d';
+    const flat = (geo, color, opacity) => {
+      const m = new THREE.Mesh(geo.rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, toneMapped: false }));
+      m.renderOrder = 3;
+      return m;
+    };
     const aim = new THREE.Group();
-    aim.add(new THREE.Mesh(new THREE.RingGeometry(0.16, 0.22, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffd166', transparent: true, opacity: 0.85, depthWrite: false })));
-    aim.add(new THREE.Mesh(new THREE.CircleGeometry(0.05, 12).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffd166', transparent: true, opacity: 0.85, depthWrite: false })));
+    aim.add(flat(new THREE.RingGeometry(0.34, 0.4, 40), '#ffffff', 0.95));
+    aim.add(flat(new THREE.RingGeometry(0.22, 0.34, 40), AIM_RED, 1));
+    aim.add(flat(new THREE.RingGeometry(0.16, 0.22, 40), '#ffffff', 0.9));
+    aim.add(flat(new THREE.CircleGeometry(0.09, 20), AIM_RED, 1));
     aim.position.y = 0.025;
     aim.visible = false;
     this.aim = aim;
     this.frame.add(aim);
     // Band showing the selected length's pitching range
-    this.band = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffd166', transparent: true, opacity: 0.16, depthWrite: false }));
+    this.band = flat(new THREE.PlaneGeometry(1, 1), AIM_RED, 0.2);
+    this.band.renderOrder = 2;
     this.band.position.y = 0.02;
     this.band.visible = false;
     this.frame.add(this.band);
