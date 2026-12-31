@@ -300,6 +300,27 @@ test('a real swing meets a ball through its middle round the legacy contact, ins
   }
 });
 
+test('the contact\'s velocities: the bat point\'s at the contact\'s own time, the relative velocity and the approach speed', () => {
+  // (contacts sit on the stroke's contact key, where the bat's acceleration jumps: the difference is first order there)
+  for (const clip of ['shot_straightDrive', 'shot_pull', 'shot_coverDrive', 'shot_defend', 'shot_sweep', 'shot_lofted']) {
+    const { sweep, ball, t0, tContact } = swing(clip, { body: 'fielder' });
+    const R = new BatContact({ shape: 'model' }).find(sweep, ball, t0, tContact + 0.25);
+    assert.ok(R.hit, clip);
+    const s = sweep.shot.scale, [lx, ly, lz] = R.local, P = t => { const F = sweep.at(t, newBatFrame()); return [0, 1, 2].map(i => F.H[i] + s * (F.x[i] * lx + F.y[i] * ly + F.z[i] * lz)); };
+    const h = 2e-6, a = P(R.t - h), b = P(R.t + h), v = [0, 1, 2].map(i => (b[i] - a[i]) / (2 * h));
+    const err = Math.hypot(...v.map((x, i) => x - R.batV[i]));
+    assert.ok(err < 0.02, `${clip}: bat point velocity off by ${err} m/s`);
+    for (let i = 0; i < 3; i++) assert.ok(Math.abs(R.vRel[i] - (R.ballV[i] - R.batV[i])) < 1e-12);
+    assert.ok(Math.abs(R.vn - (R.vRel[0] * R.n[0] + R.vRel[1] * R.n[1] + R.vRel[2] * R.n[2])) < 1e-12 && R.vn < 0, 'approaching along the normal');
+    // the gap closes at vn (the hull's distance is a bound, not exact, away from the surface: loosely)
+    const C = new BatContact({ shape: 'model' }), dg = (C.gap(sweep, ball, R.t + 1e-5) - C.gap(sweep, ball, R.t - 1e-5)) / 2e-5;
+    assert.ok(Math.abs(dg - R.vn) < 0.1 * Math.abs(R.vn) + 0.5, `${clip}: gap rate ${dg} vs vn ${R.vn}`);
+    // one rendered frame's difference is far off (why a launch takes the velocity at the contact's own time)
+    const fr = 0.72 / 60, w = [0, 1, 2].map(i => (P(R.t)[i] - P(R.t - fr)[i]) / fr);
+    assert.ok(Math.hypot(...w.map((x, i) => x - v[i])) > 10 * err, `${clip}: a frame's difference is no better`);
+  }
+});
+
 test('a ball well clear of the swing: no contact, ruled out by the reach sphere alone', () => {
   const { sweep, t0, tContact } = swing('shot_coverDrive');
   const far = line([BATTER_X + 4, 1, STANCE_Z - 30], [0, 0, 30], 2);

@@ -515,8 +515,11 @@ export class BatContact {
     const lx = q[0] - n.nx * this.radius / s, ly = q[1] - n.ny * this.radius / s, lz = q[2] - n.nz * this.radius / s;
     R.local[0] = lx; R.local[1] = ly; R.local[2] = lz;
     R.nLocal[0] = n.nx; R.nLocal[1] = n.ny; R.nLocal[2] = n.nz;
-    // (one-sided where the clip has no bat a moment before or after)
-    const h = 5e-4;
+    // (one-sided where the clip has no bat a moment before or after). A short step: contacts sit on the stroke's
+    // contact key, where the bat's acceleration jumps (the clips are C1 splines, and the clip rate eases after it), so
+    // the difference is only first order there: 0.01 ms is within about 0.002 m/s (0.5 ms was up to 0.65 m/s off;
+    // scripts/verify/contactKinematics.mjs)
+    const h = 1e-5;
     let span = 2 * h, a = bat.at(tc - h, this._fa), b = bat.at(tc + h, this._fb);
     this._cell = -1;   // the cells' frames are spent
     if (!a) { a = bat.at(tc, this._fa); span = h; }
