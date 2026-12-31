@@ -79,10 +79,70 @@ export function followCam(ball, end = 'striker') {
   return { pos, target, fov: 46 };
 }
 
-/** Cinematic shots used only for replays and boundary moments. */
+// The umpire at the bowler's end giving a signal, seen from in front at chest height (delivery frame, offsets
+// from where he stands): a little to one side, the other side, three-quarter on from either side, and last a
+// high one looking down over the heads of players in front of him.
+export const UMPIRE_CAMS = [
+  { dx: 1.05, y: 1.6, dz: 4.7 },
+  { dx: -1.55, y: 1.6, dz: 4.5 },
+  { dx: 3.4, y: 1.7, dz: 3.4 },
+  { dx: -3.6, y: 1.7, dz: 3.2 },
+  { dx: 0.5, y: 3.9, dz: 3.5 },
+];
+const UMPIRE_AT = { x: -0.25, z: BOWLER_END_Z - 1.9 };
+const UMPIRE_HALF = 0.32;    // the umpire's half-width, m
+const PLAYER_HALF = 0.62;    // a player's, arms out (appealing, celebrating)
+
+/** The umpire shot for an umpire standing at u ({x, z}), from angle v (an index into UMPIRE_CAMS). */
+export function umpireCamPose(u = UMPIRE_AT, v = 0) {
+  const c = UMPIRE_CAMS[v] || UMPIRE_CAMS[0];
+  return { pos: [u.x + c.dx, c.y, u.z + c.dz], target: [u.x, 1.3, u.z], fov: 30 };
+}
+
+/**
+ * Does a player at b ({x, z}) cover the umpire at u, seen from the camera at p ([x, y, z])? On screen: the
+ * player's outline (as wide as his arms) overlaps the umpire's, and he stands between the two. (Once the ball is
+ * dead the players stay where they are.)
+ */
+export function coversUmpire(p, u, b) {
+  const ax = u.x - p[0], az = u.z - p[2], dist = Math.hypot(ax, az);
+  const bx = b.x - p[0], bz = b.z - p[2], d = Math.hypot(bx, bz);
+  if (d < 0.75) return true;                        // standing on the camera
+  if (d > dist - 0.4) return false;                  // beside or behind the umpire
+  const along = (bx * ax + bz * az) / dist;
+  if (along <= 0) return false;                      // behind the camera
+  const off = Math.abs(Math.atan2(bx * az - bz * ax, bx * ax + bz * az));
+  return off < Math.atan2(PLAYER_HALF, d) + Math.atan2(UMPIRE_HALF, dist);
+}
+
+/**
+ * The first umpire angle with nobody in front of the umpire on screen (players at { x, z }), else the high one,
+ * which looks down over their heads. side: try the three-quarter angles first (a leg bye's raised knee is lost
+ * straight on).
+ */
+export function pickUmpireCam(u = UMPIRE_AT, players = [], { side = false } = {}) {
+  const order = side ? [2, 3, 0, 1] : [0, 1, 2, 3];
+  for (const v of order) {
+    const p = umpireCamPose(u, v).pos;
+    if (!players.some(b => coversUmpire(p, u, b))) return v;
+  }
+  return UMPIRE_CAMS.length - 1;
+}
+
+/**
+ * An LBW shout, from over the umpire's shoulder: the umpire in the near corner, the bowler turned to him
+ * appealing, the keeper and slips beyond at the far end.
+ */
+export function appealCamPose(u = UMPIRE_AT) {
+  return { pos: [u.x + 1.7, 2.05, u.z - 3.4], target: [u.x + 0.75, 1.15, u.z + 7.5], fov: 40 };
+}
+
+/** Cinematic shots used only for replays, boundary moments and the umpire's signals. */
 export function cinematicCam(kind, ctx = {}) {
   const ball = ctx.ball || { x: 0, y: 1, z: 0 };
   switch (kind) {
+    case 'umpire': return umpireCamPose(ctx.umpire || UMPIRE_AT, ctx.variant || 0);
+    case 'appeal': return appealCamPose(ctx.umpire || UMPIRE_AT);
     case 'sideOn': return { pos: [26, 3.2, 5], target: [0, 1, 6], fov: 30 };
     case 'stumpCam': return { pos: [0.6, 0.35, STRIKER_Z + 1.4], target: [0, 0.4, 0], fov: 55 };
     case 'boundary': {

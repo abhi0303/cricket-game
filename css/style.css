@@ -108,6 +108,8 @@ input[type=range] { padding: 0; border: 0; background: none; box-shadow: none; a
 .toast.replay { font: 800 20px var(--head); letter-spacing: 4px; color: var(--green); top: 130px; }
 /* with a popup open, a note sits in the gap above the card, clear of its title and its buttons; it never takes a tap */
 .toast { pointer-events: none; }
+/* during a match (no pop-up open, no touch buttons there) a toast sits above the score strip, on the right */
+body:has(#hud:not(.hidden)):not(:has(#overlay:not(.hidden))):not(:has(.hud.touch-on)) .toast:not(.replay) { top: auto; bottom: 76px; left: auto; right: max(12px, calc(50vw - 530px)); transform: none; text-align: left; max-width: min(440px, 46vw); padding: 9px 16px; font-size: 13.5px; box-shadow: var(--hud-shadow); }
 body:has(#overlay:not(.hidden)) .toast:not(.replay) { top: 8px; padding: 8px 16px; font-size: 13.5px; }
 .pad-indicator { position: fixed; bottom: 12px; right: 14px; z-index: 40; background: var(--green-lt); border: 1px solid rgba(23, 107, 77, 0.35); color: var(--green); padding: 4px 10px; border-radius: 10px; font: 800 12px var(--head); box-shadow: var(--shadow); }
 
@@ -399,26 +401,35 @@ body:has(#overlay:not(.hidden)) .toast:not(.replay) { top: 8px; padding: 8px 16p
 .tv-speed { margin-left: auto; padding: 1px 8px; border-radius: 9px; background: var(--green-lt); color: var(--green); font: 800 11.5px var(--head); letter-spacing: 0.2px; }
 .tv-speed small { font-size: 9.5px; opacity: 0.85; }
 
-/* banners (FOUR, SIX, OUT), the timing bar and the bowling meter: drawn on the picture */
-.banner { position: absolute; top: 30%; left: 50%; transform: translate(-50%, -50%); text-align: center; }
-.banner.pop { animation: pop 0.45s cubic-bezier(.2, 1.6, .4, 1); }
-@keyframes pop { from { transform: translate(-50%, -50%) scale(0.4); opacity: 0; } to { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
-.b-main { font-size: 76px; font-weight: 800; letter-spacing: 2px; text-shadow: 0 6px 24px rgba(0, 0, 0, 0.55), 0 0 2px #000; }
-.b-sub { font: 600 18px var(--body); text-shadow: 0 2px 8px #000; }
-.banner.six .b-main { color: #c77dff; } .banner.four .b-main { color: #4cc9f0; } .banner.wicket .b-main { color: #ff5d63; }
-.banner.x .b-main { color: var(--gold); }
-.banner.small .b-main { font-size: 40px; }
-.timing { position: absolute; left: 50%; bottom: 140px; transform: translateX(-50%); width: min(420px, 80vw); text-align: center; }
-.t-bar { position: relative; height: 14px; border-radius: 7px; background: rgba(40, 20, 24, 0.75); overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.4); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); }
+/* The caption above the score strip (who is out and how, why a no-ball was called): the umpire signals fours,
+   sixes, wides and decisions on the field, so nothing is written over the picture. */
+.banner { position: absolute; left: max(12px, calc(50vw - 530px)); bottom: 76px; min-width: 240px; max-width: min(520px, calc(100vw - 24px));
+  padding: 8px 18px 9px 14px; background: rgba(255, 255, 255, 0.97); color: var(--ink); border-left: 5px solid var(--green); border-radius: 10px;
+  box-shadow: var(--hud-shadow); text-align: left; pointer-events: none; }
+.banner.pop { animation: capIn 0.42s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes capIn { from { transform: translateX(-18px); opacity: 0; } to { transform: none; opacity: 1; } }
+.b-main { font: 800 18px var(--head); letter-spacing: 0.8px; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.b-sub { font: 600 13.5px var(--body); color: var(--ink-2); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.b-sub:empty { display: none; }
+.b-sub b { color: var(--ink); font-weight: 800; }
+.banner.wicket, .banner.drop { border-left-color: var(--red); } .banner.wicket .b-main, .banner.drop .b-main { color: var(--red-dk); }
+.banner.x { border-left-color: var(--gold); } .banner.x .b-main { color: var(--gold-dk); }
+.banner.six { border-left-color: #7b3fc4; } .banner.six .b-main { color: #6a2fb0; }
+.banner.four { border-left-color: #1d82b8; } .banner.four .b-main { color: #15699a; }
+/* Shot timing: a card under the field chart (early on the left, late on the right, the sweet spot in the middle) */
+.timing { background: rgba(255, 255, 255, 0.96); color: var(--ink); border: 1px solid rgba(255, 255, 255, 0.85); border-radius: 12px; padding: 7px 10px 7px; box-shadow: var(--hud-shadow); animation: capIn 0.3s ease-out; }
+.t-label { font: 800 14px var(--head); letter-spacing: 1px; line-height: 1.1; margin-bottom: 5px; }
+.t-bar { position: relative; height: 9px; border-radius: 5px; background: #E9EEEB; overflow: visible; box-shadow: inset 0 1px 2px rgba(6, 26, 18, 0.18); }
 .t-bar .z { position: absolute; top: 0; bottom: 0; }
-.t-bar .z.good { left: calc(50% - var(--o)); right: calc(50% - var(--o)); background: #c99a2e; }
-.t-bar .z.good2 { left: calc(50% - var(--g)); right: calc(50% - var(--g)); background: #23845F; }
-.t-bar .z.perfect { left: calc(50% - var(--p)); right: calc(50% - var(--p)); background: #80ffdb; z-index: 2; }
-.t-mark { position: absolute; top: -4px; width: 4px; height: 22px; background: #fff; transform: translateX(-2px); z-index: 3; box-shadow: 0 0 6px #fff; }
-.t-label { font-size: 26px; font-weight: 800; margin-top: 2px; text-shadow: 0 2px 8px #000; }
-.t-label small { font: 600 14px var(--body); }
-.timing.perfect .t-label { color: #80ffdb; } .timing.good .t-label { color: #7ee0a1; }
-.timing.early .t-label, .timing.late .t-label { color: var(--gold); } .timing[class*=missed] .t-label { color: #ff6b70; }
+.t-bar .z.good { left: calc(50% - var(--o)); right: calc(50% - var(--o)); background: #F2C66B; }
+.t-bar .z.good2 { left: calc(50% - var(--g)); right: calc(50% - var(--g)); background: #3DAE7B; }
+.t-bar .z.perfect { left: calc(50% - var(--p)); right: calc(50% - var(--p)); background: #12C48B; z-index: 2; }
+.t-mark { position: absolute; top: -4px; width: 4px; height: 17px; border-radius: 2px; background: var(--ink); transform: translateX(-2px); z-index: 3; box-shadow: 0 0 0 1.5px #fff; transition: left 0.18s ease-out; }
+.t-ends { display: flex; justify-content: space-between; font: 700 9.5px var(--body); letter-spacing: 0.8px; text-transform: uppercase; color: var(--muted); margin-top: 3px; }
+.t-shot { font: 600 12px var(--body); color: var(--ink-2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t-shot:empty { display: none; }
+.timing.perfect .t-label { color: #0B8A60; } .timing.good .t-label { color: var(--green); }
+.timing.early .t-label, .timing.late .t-label { color: var(--gold-dk); } .timing[class*=missed] .t-label { color: var(--red-dk); }
 .meter { position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); width: min(460px, 86vw); text-align: center; }
 .m-type { font-size: 22px; font-weight: 800; margin-bottom: 6px; text-shadow: 0 2px 8px #000; display: flex; gap: 14px; justify-content: center; align-items: baseline; flex-wrap: wrap; }
 .m-speed b { font-size: 30px; color: var(--gold); }
@@ -812,7 +823,7 @@ html.touch, html.touch body { touch-action: manipulation; overscroll-behavior: n
 /* phones held sideways (short screens): a compact HUD, and the touch layer scaled to fit */
 @media (max-height: 520px) {
   .touch { --tc: 56px; --tcs: 44px; --tvh: 50px; }
-  .hud.touch-on .meter, .hud.touch-on .timing { width: min(340px, 42vw); }
+  .hud.touch-on .meter { width: min(340px, 42vw); }
   .tc-pad { transform: scale(0.84); transform-origin: 100% 100%; }
   .tc-stick { transform: scale(0.86); transform-origin: 0 100%; }
   .tc-dpad { bottom: calc(var(--tvh) + 148px); }
@@ -837,9 +848,9 @@ html.touch, html.touch body { touch-action: manipulation; overscroll-behavior: n
   .hud .hud-tl { top: 8px; left: max(10px, env(safe-area-inset-left)); }
   .hud .tv-speed { font-size: 10px; padding: 0 5px; }
   .hud .hud-btn { width: 38px; height: 38px; }
-  .hud .banner .b-main { font-size: 34px; }
+  .hud .banner { bottom: 54px; padding: 6px 14px 7px 11px; } .hud .banner .b-main { font-size: 15px; } .hud .banner .b-sub { font-size: 12px; }
   .hud .meter { bottom: 64px; transform: translateX(-50%) scale(0.82); }
-  .hud .timing { bottom: 60px; transform: translateX(-50%) scale(0.85); }
+  .hud .timing { padding: 5px 8px; } .hud .t-label { font-size: 12px; margin-bottom: 4px; } .hud .t-ends { display: none; }
   .hud .prompt { bottom: 60px; font-size: 13px; }
   .hud .cine-cap { bottom: 54px; }
   /* popups: one scroll for the whole card (no box scrolling inside it), with a short card's Back row pinned to the bottom */
@@ -861,5 +872,7 @@ html.touch, html.touch body { touch-action: manipulation; overscroll-behavior: n
   .rotate-phone { width: 54px; height: 92px; border: 4px solid var(--green); border-radius: 10px; animation: rotatePhone 2.4s ease-in-out infinite; }
 }
 @keyframes rotatePhone { 0%, 30% { transform: rotate(0deg); } 60%, 100% { transform: rotate(-90deg); } }
-/* touch on: the bowling meter and the timing bar sit in the gap between the thumb-stick and the buttons */
-.hud.touch-on .meter, .hud.touch-on .timing { left: calc(50vw - 38px); width: min(340px, calc(100vw - 460px)); }
+/* touch on: the bowling meter sits in the gap between the thumb-stick and the buttons; the buttons fill the space
+   under the field chart, so the timing card sits beside the chart, under the camera and full-screen buttons */
+.hud.touch-on .meter { left: calc(50vw - 38px); width: min(340px, calc(100vw - 460px)); }
+.hud.touch-on .hud-right .timing { position: absolute; top: 52px; right: calc(100% + 10px); width: 150px; }

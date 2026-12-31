@@ -8,7 +8,11 @@ import { PITCH } from '../game/BallPhysics.js';
 import { lengthDef } from '../game/PhysicsConfig.js';
 import { BATTER_X, STANCE_Z } from '../game/ShotModel.js';
 import { takeYaw } from '../game/DeliverySim.js';
+import { signalAt, APPEAL_WAIT } from '../game/UmpireSignals.js';
 
+// An appeal (Animations.js 'appeal'): the arms are fully up APPEAL_HELD into the clip and take APPEAL_DOWN to come
+// down; the fielders react ANSWER_REACT after the umpire starts his signal.
+const APPEAL_HELD = 0.95, APPEAL_DOWN = 0.65, ANSWER_REACT = 0.15;
 // How each kind of take is animated (see Animations.js TAKE_CT for when the hands meet the ball).
 const TAKE_CLIP = { catchHigh: 'takeHigh', catchChest: 'takeChest', catchLow: 'takeLow', pickup: 'takePickup', barrier: 'takeBarrier' };
 import { ballMaterial, setBallLook, registerBall } from './BallLook.js';
@@ -251,7 +255,9 @@ export class MatchView {
       }
       case 'contact': if (ev.p && !ev.edge) this.puff('contact', ev.p, ev.t); break;
       case 'breakStumps': this.stumpBy = { id: ev.by, t: ev.t, end: ev.end }; break;
-      case 'appeal': this.appeal = { t: ev.t ?? sim.t, denied: !!ev.denied }; break;
+      case 'appeal': this.appeal = { t: ev.t ?? sim.t, denied: !!ev.denied, answer: null }; break;
+      // the umpire answers the shout at ev.at: the arms stay up till then (unless they have come down already)
+      case 'decision': if (this.appeal && ev.at + ANSWER_REACT <= this.appealHold()) this.appeal.answer = ev.at; break;
       default: break;
     }
     // key moments for the replay director
@@ -384,8 +390,22 @@ export class MatchView {
     return this.frame.localToWorld(_look.set(p.x, Math.max(0.1, p.y), p.z));
   }
 
-  /** Is the bowler's and keeper's appeal on now (a turned-down shout lasts longer than one that's given)? */
-  appealing(t) { return this.appeal && t >= this.appeal.t && t - this.appeal.t < (this.appeal.denied ? 1.6 : 0.95); }
+  /**
+   * Is the appeal on now (bowler, keeper and the close catchers)? The arms go up and stay up until the umpire
+   * answers (a shout turned down while the ball is still live dies away on its own), then come down.
+   */
+  appealing(t) { return !!this.appeal && t >= this.appeal.t && t < this.appealHold() + APPEAL_DOWN; }
+  /** When the appealing arms start to come down. */
+  appealHold() {
+    const a = this.appeal;
+    if (a.answer != null) return a.answer + ANSWER_REACT;
+    return a.t + (a.denied ? 2.4 : APPEAL_WAIT + ANSWER_REACT);
+  }
+  /** Time into the appeal clip: up to its held pose, held, then down after the answer. */
+  appealCt(t) {
+    const hold = this.appealHold(), e = t - this.appeal.t;
+    return t < hold ? Math.min(e, APPEAL_HELD) : APPEAL_HELD + (t - hold);
+  }
 
   /** A fielder with the ball has it in the hand (not floating beside them) until it's thrown. */
   updateHolder() {
@@ -464,7 +484,7 @@ export class MatchView {
         if (this.appealing(t) && ['deliver', 'follow', 'ready', 'celebrate'].includes(actor.action)) {
           // turns round to the umpire behind him as he appeals
           const u = Math.min(1, (t - this.appeal.t) / 0.35);
-          clip = 'appeal'; ct = t - this.appeal.t; yaw = (actor.yaw ?? 0) + 2.6 * u * u * (3 - 2 * u);
+          clip = 'appeal'; ct = this.appealCt(t); yaw = (actor.yaw ?? 0) + 2.6 * u * u * (3 - 2 * u);
         }
         break;
       }
@@ -479,19 +499,27 @@ export class MatchView {
         } else { const fc = this.fieldClip(actor, t, v); clip = fc.clip; ct = fc.ct; if (fc.yaw != null) yaw = fc.yaw; }
         if (sim.phase !== 'inplay' && sim.phase !== 'dead') yaw = Math.PI;
         if (actor.target && sim.phase === 'flight') { x = actor.x + (actor.target.x - actor.x) * Math.min(1, (t - (sim.tBallAtBatter ?? t) + 0.4) * 2); }
-        if (this.appealing(t) && ['crouch', 'collect', 'ready', 'celebrate'].includes(actor.action)) { clip = 'appeal'; ct = t - this.appeal.t; yaw = Math.PI; }
+        if (this.appealing(t) && ['crouch', 'collect', 'ready', 'celebrate'].includes(actor.action)) { clip = 'appeal'; ct = this.appealCt(t); yaw = Math.PI; }
         break;
       }
       case 'fielder': {
         // a fielder covering the stumps breaks the wicket like the keeper does
         if (this.stumpBy?.id === actor.id && t - this.stumpBy.t < 1.4) { clip = 'stump'; ct = t - this.stumpBy.t; yaw = this.stumpBy.end === 'striker' ? Math.PI : 0; break; }
-        const fc = this.fieldClip(actor, t, v); clip = fc.clip; ct = fc.ct; if (fc.yaw != null) yaw = fc.yaw; break;
+        const fc = this.fieldClip(actor, t, v); clip = fc.clip; ct = fc.ct; if (fc.yaw != null) yaw = fc.yaw;
+        // the close catchers (slips, gully, short leg, silly point) join an LBW shout, turned to the umpire
+        if (this.appealing(t) && !actor.chasing && ['ready', 'crouch', 'celebrate'].includes(actor.action)
+          && Math.hypot(actor.x, actor.z - PITCH.half) < 22) {
+          clip = 'appeal'; ct = this.appealCt(t);
+          const u = sim.umpire;
+          if (u) yaw = Math.atan2(u.x - actor.x, u.z - actor.z);
+        }
+        break;
       }
       case 'umpire': {
-        if (actor.action === 'signal' && actor.signal) { clip = 'sig_' + actor.signal; ct = actor.actionT; }
-        else { clip = 'umpire'; ct = t; }
+        // the signals one after another (UmpireSignals.js), facing down the pitch; at ease before and after
+        const sg = actor.action === 'signal' ? signalAt(actor.signals?.length ? actor.signals : actor.signal ? [actor.signal] : [], actor.actionT) : null;
+        if (sg) { clip = 'sig_' + sg.signal; ct = sg.t; blend = 0.28; } else { clip = 'umpire'; ct = t; }
         yaw = 0;
-        if (actor.signal === 'four' || actor.signal === 'six') yaw = Math.PI * 0.5;
         break;
       }
       case 'legUmpire': clip = 'umpire'; ct = t; yaw = Math.PI / 2; break;

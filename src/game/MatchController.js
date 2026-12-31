@@ -12,7 +12,7 @@ import { deliveryTypesFor, PITCH } from './BallPhysics.js';
 import { PHYSICS, lengthDef, defaultLengthTarget, clampToLength } from './PhysicsConfig.js';
 import { BOWLING_TYPES, ROLE_LABELS } from './PlayerAttributes.js';
 import { RNG, clamp } from '../utils/Random.js';
-import { HUD, renderOverlay, hideOverlay, pauseHTML, bowlerSelectHTML, inningsBreakHTML, resultHTML, scorecardHTML, settingsHTML, skipHTML, simulatingHTML, updateSimulating, testBreakHTML, stumpsHTML } from '../ui/HUD.js';
+import { HUD, dismissalLine, renderOverlay, hideOverlay, pauseHTML, bowlerSelectHTML, inningsBreakHTML, resultHTML, scorecardHTML, settingsHTML, skipHTML, simulatingHTML, updateSimulating, testBreakHTML, stumpsHTML } from '../ui/HUD.js';
 import { simulateBalls, simulateAcross, untilStumps, chaseFinishReached } from './SkipSim.js';
 import { aiShouldDeclare, aiEnforceFollowOn } from '../ai/CaptainAI.js';
 import { ballWear } from '../scene/BallLook.js';
@@ -21,7 +21,8 @@ import { reviewVerdict, aiWantsReview, applyVerdict, VERDICT_TEXT, verdictTone }
 import { reviewPromptHTML } from '../ui/HUD.js';
 import { statsHTML, paintStats } from '../ui/StatsView.js';
 import { esc, toast, moveFocus, adjustFocused } from '../ui/UI.js';
-import { BATTING_VIEWS, BOWLING_VIEWS, viewEnd, normalizeBattingView, normalizeBowlingView, staysNearBat } from '../scene/CameraPoses.js';
+import { BATTING_VIEWS, BOWLING_VIEWS, viewEnd, normalizeBattingView, normalizeBowlingView, staysNearBat, pickUmpireCam } from '../scene/CameraPoses.js';
+import { signalsLength } from './UmpireSignals.js';
 import { applyBattingInput, SHOT_HINTS } from './BattingInput.js';
 
 const END_NAMES = ['Pavilion End', 'City End'];
@@ -160,6 +161,8 @@ export class MatchController {
     this.boundaryCamAt = null;
     this.deadT = 0;
     this.replayed = false;
+    this.umpShot = null;
+    this.pendingCaption = null;
     app.sound.crowd(0.1);
     const back = userBatting ? { mode: 'batting', opts: {} } : { mode: 'bowling', opts: { phase: 'aim' } };
     const presenting = !!(plan.kind && snap);
@@ -283,18 +286,24 @@ export class MatchController {
       sim.update(dt);
       this.handleEvents();
       this.app.view.update(dt);
-      this.updateCamera();
-      if (sim.phase === 'dead' && !this.recorded && !this.reviewing) this.ballDone();
+      const dead = sim.phase === 'dead' && !this.recorded && !this.reviewing;
+      if (dead && !this.umpShot) this.beginUmpireShot();
+      if (!this.umpireCam(dt)) this.updateCamera();
+      // an LBW shout: the appeal and the umpire's answer are seen before the ball is recorded (or reviewed)
+      if (dead && !this.awaitingDecision()) this.ballDone();
     } else if (this.state === 'between') {
       input.setProfile('between');
       sim.update(dt);
       this.app.view.update(dt);
-      this.updateCamera();
+      if (!this.umpireCam(dt)) this.updateCamera();
       this.deadT += dt;
       const hl = this.lastResult?.highlight;
-      if (hl && this.settings.autoReplay && !this.replayed && this.deadT > 1.3 && this.app.view.hasReplay()) { this.startReplay(); return; }
+      const S = this.umpShot?.done ? null : this.umpShot;
+      const signalled = !S || S.t >= S.to;      // the replay waits for the umpire
+      if (hl && this.settings.autoReplay && !this.replayed && signalled && this.deadT > (S ? 0.3 : 1.3) && this.app.view.hasReplay()) { this.startReplay(); return; }
       if (input.pressed('replay')) { this.startReplay(); return; }
-      if ((input.pressed('continue') && this.deadT > 0.35) || this.deadT > (hl ? 3.4 : 2.4)) this.afterBall();
+      const auto = S ? S.t > S.to + 0.35 && this.deadT > 0.8 : this.deadT > (hl ? 3.4 : 2.4);
+      if ((input.pressed('continue') && this.deadT > 0.35) || auto) this.afterBall();
     } else if (this.state === 'present') {
       // between balls: nothing can be bowled or played; continue skips to the ball
       input.setProfile('between');
@@ -329,6 +338,7 @@ export class MatchController {
         this.replayed = true;
         this.deadT = Math.max(this.deadT, 2.2);
         this.hud.show('.banner', true);
+        if (this.pendingCaption) this.showCaption();
       }
     }
     this.updateHUD();
@@ -340,6 +350,54 @@ export class MatchController {
     if (this.director) return { frameYaw: this.app.stadium.frame.rotation.y, bowler: sim?.bowler, shot: this.director.S };
     const b = sim?.ball;
     return { frameYaw: this.app.stadium.frame.rotation.y, bowler: sim?.bowler, ball: b?.p, ballV: b && !b.holder && (b.state === 'batted' || b.state === 'thrown') ? b.v : null };
+  }
+
+  // ------------------------------------------------------------------ the umpire's signals
+  /**
+   * The ball is dead and the umpire has signals to give (UmpireSignals.js): the camera goes to him for them,
+   * after the appeal for an LBW. t counts from the dead ball; start is when his first signal begins, and the
+   * shot runs from `from` (to the end of the ball) with the signals over at `to`.
+   */
+  beginUmpireShot() {
+    const u = this.sim.umpire;
+    this.umpShot = { t: 0, start: 0, from: 0, to: 0, appeal: false, kind: null, variant: 0, done: true };
+    if (u.action !== 'signal' || !u.signals?.length) return;
+    const start = Math.max(0, -u.actionT);
+    const appeal = !!this.sim.lbw && start >= 0.6;
+    Object.assign(this.umpShot, { start, appeal, from: appeal ? 0 : Math.max(0, start - 0.3), to: start + signalsLength(u.signals) - 0.15, done: false });
+  }
+
+  /** One more signal after the others (the free hit, which the match knows about once the ball is recorded). */
+  addSignal(kind) {
+    const u = this.sim.umpire, S = this.umpShot;
+    if (u.action !== 'signal' || !u.signals?.length) return;
+    u.signals.push(kind);
+    if (S && !S.done) S.to += signalsLength([kind]);
+  }
+
+  /** Waiting on the umpire's answer to an LBW shout (most of a second of it is seen before going on). */
+  awaitingDecision() {
+    const S = this.umpShot;
+    return !!(this.sim.lbw && S && !S.done && S.t < S.start + 0.9);
+  }
+
+  /** Point the camera at the umpire while he signals: true when it has the camera this frame. */
+  umpireCam(dt) {
+    const S = this.umpShot;
+    if (!S || S.done) return false;
+    S.t += dt;
+    if (this.pendingCaption && S.t >= this.pendingCaption.at) this.showCaption();
+    if (S.t < S.from) return false;
+    const sim = this.sim, u = sim.umpire;
+    const kind = S.appeal && S.t < S.start - 0.12 ? 'appeal' : 'umpire';
+    if (kind !== S.kind) {
+      // a front-on angle with no player in the way (the batters and fielders near him)
+      if (kind === 'umpire') S.variant = pickUmpireCam(u, [...sim.allFielders, ...sim.runners], { side: u.signals.includes('legbye') });
+      this.app.cameras.set('cinematic', { kind, umpire: { x: u.x, z: u.z }, variant: S.variant }, true);
+      S.kind = kind;
+    }
+    this.app.view.hideUmpire = false;
+    return true;
   }
 
   /** Which end the player's chosen camera watches from (the follow camera stays on that end). */
@@ -466,15 +524,15 @@ export class MatchController {
       this.app.view.onEvent(ev);
       switch (ev.type) {
         case 'release': snd.whoosh(); break;
-        case 'noBall': hud.banner('NO BALL', esc(ev.reason || ''), 'small x'); break;
+        case 'noBall': break;   // the umpire's arm goes out; the reason is given under the score when the ball is dead
         case 'timing': hud.timing(ev); this.timingShownAt = sim.t; break;
         case 'contact': snd.bat(ev.edge ? 0.3 : Math.max(0.3, ev.quality || 0.6)); if (this.userBatting) this.app.gamepad.vibrate(70, ev.edge ? 0.3 : 0.7); break;
         case 'padHit': snd.pad(); break;
         case 'keeperCollect': snd.gloves(); break;
         case 'stumpsHit': snd.stumps(); break;
         case 'beaten': snd.crowd(0.35, 0.2); break;
-        case 'appeal': snd.crowd(0.6, 0.1); if (ev.denied) hud.banner('NOT OUT', 'Appeal turned down', 'small'); break;
-        case 'drop': snd.groan(); hud.banner('DROPPED!', '', 'small'); break;
+        case 'appeal': snd.crowd(0.6, 0.1); break;   // the umpire gives his answer with a signal
+        case 'drop': snd.groan(); this.caption('Dropped!', '', 'drop'); break;
         case 'throwChoice': hud.prompt(`Batters running! Throw to: ${this.glyphs([['throwKeeper', "keeper's end"], ['throwBowler', "bowler's end"], ['throwAuto', 'best end']], 'fielding')}`); break;
         case 'throw': hud.prompt(null); break;
         case 'interceptPlanned':
@@ -539,6 +597,7 @@ export class MatchController {
     this.reviewing = true;
     this.review = { res, lbw, side, team, verdict, phase: 'intro', t: 0, rows: [], plan: this.sim.plan, striker: e.innings.striker };
     this.state = 'review';
+    if (this.umpShot) this.umpShot.done = true;
     this.hud.hideBanner(); this.hud.timing(null); this.hud.prompt(null); this.hud.meter(null);
     this.app.sound.crowd(0.55);
     toast(`<b>${esc(team.name)}</b> ${side === 'bat' ? 'review the LBW' : 'review for LBW'}`, 2000);
@@ -648,8 +707,8 @@ export class MatchController {
     // the players and the umpire go with the final decision
     if (R.verdict.overturned) {
       sim.setAction(sim.strikerRunner, R.verdict.out ? 'out' : 'idle');
-      sim.umpire.signal = R.verdict.out ? 'out' : 'notout';
-      sim.setAction(sim.umpire, 'signal');
+      sim.giveSignals([R.verdict.out ? 'out' : 'notout'], 0.35);
+      this.beginUmpireShot();
     }
     const res = applyVerdict(R.res, R.verdict, R.striker);
     this.review = null;
@@ -664,7 +723,9 @@ export class MatchController {
     if (!this.userBowling && this.sim.cpuSpec) this.lastSpecs = [...this.lastSpecs.slice(-4), this.sim.cpuSpec];
     const out = this.engine.recordBall(res);
     this.pendingEvents = out;
-    this.showBallBanner(res);
+    // the umpire circles a raised hand for a free hit next ball
+    if (res.extra === 'noball' && this.engine.innings?.freeHit && !out?.inningsComplete) this.addSignal('freehit');
+    this.ballCaption(res);
     this.hud.updateScore(this.engine, res);
     this.updateScoreboard(res);
     this.app.saveMatch(this.engine);
@@ -672,17 +733,36 @@ export class MatchController {
     this.deadT = 0;
   }
 
-  showBallBanner(r) {
-    let main, kind = '';
-    const extraLabel = r.extra === 'wide' ? 'WIDE' : r.extra === 'noball' ? 'NO BALL' : '';
-    if (r.dismissal) { main = 'OUT!'; kind = 'wicket'; }
-    else if (r.boundary === 6) { main = 'SIX!'; kind = 'six'; }
-    else if (r.boundary === 4) { main = r.runType === 'bat' ? 'FOUR!' : `4 ${r.runType === 'legbye' ? 'LEG BYES' : 'BYES'}`; kind = 'four'; }
-    else if (extraLabel) { main = extraLabel + (r.runs ? ` +${r.runs}` : ''); kind = 'x'; }
-    else if (r.runs) main = r.runType === 'bat' ? `${r.runs} RUN${r.runs > 1 ? 'S' : ''}` : `${r.runs} ${r.runType === 'legbye' ? 'LEG BYE' : 'BYE'}${r.runs > 1 ? 'S' : ''}`;
-    else main = 'DOT BALL';
-    const sub = [r.desc && !/^(SIX|FOUR)!/.test(r.desc) ? r.desc : (r.shot || ''), r.extra === 'noball' && !r.dismissal ? 'Free hit next ball' : ''].filter(Boolean).join(' · ');
-    this.hud.banner(main, esc(sub), kind);
+  /**
+   * The umpire's signals tell a four, a six, a wide, a bye and the decision; the score strip has the runs. Only
+   * what they can't say is written, in a caption above the score strip: who is out and how (when the finger goes
+   * up), and why a no-ball was called.
+   */
+  ballCaption(r) {
+    const S = this.umpShot && !this.umpShot.done ? this.umpShot : null;
+    if (r.dismissal) {
+      const e = this.engine, id = r.dismissal.batter;
+      // the innings he was out in (the last one, even when that wicket ended it)
+      const inn = [...e.state.innings].reverse().find(i => i.batters?.[id]?.out);
+      this.caption('Out', inn ? dismissalLine(e, id, inn.batters[id]) : esc(r.desc || ''), 'wicket', S ? S.start : 0);
+    } else if (r.extra === 'noball') {
+      const reason = this.sim.noBallReason || 'No ball';
+      this.caption('No ball', esc([reason, this.engine.innings?.freeHit ? 'Free hit next ball' : ''].filter(Boolean).join(' · ')), 'x', 0);
+    }
+  }
+
+  /** A caption above the score strip, `at` seconds into the umpire's shot (or now). */
+  caption(main, sub, kind, at = 0) {
+    this.pendingCaption = { main, sub, kind, at };
+    const S = this.umpShot;
+    if (!S || S.done || S.t >= at) this.showCaption();
+  }
+
+  showCaption() {
+    const c = this.pendingCaption;
+    this.pendingCaption = null;
+    if (c && this.state !== 'replay' && this.state !== 'review') this.hud.banner(esc(c.main), c.sub, c.kind);
+    else if (c) this.pendingCaption = { ...c, at: 0 };
   }
 
   updateScoreboard(r) {
@@ -769,6 +849,7 @@ export class MatchController {
     if (!dur) return;
     this.state = 'replay';
     this.replaySegIdx = 0;
+    if (this.umpShot) this.umpShot.done = true;
     this.hud.show('.banner', false);
     this.app.cameras.set('cinematic', { kind: segs[0].kind, end: segs[0].end }, true);
   }

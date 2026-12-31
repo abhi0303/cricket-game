@@ -56,6 +56,10 @@ function characterMaterial() {
   return m;
 }
 const sharedMat = characterMaterial();
+// The umpire's raised index finger for OUT (the hand is one piece with its fingers curled): one per skin tone.
+const fingerGeo = new THREE.CapsuleGeometry(0.0092, 0.064, 3, 8);
+const fingerMats = new Map();
+const fingerMat = skin => fingerMats.get(skin) || fingerMats.set(skin, new THREE.MeshStandardMaterial({ color: skin, roughness: 0.62, metalness: 0 })).get(skin);
 const lowMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
 
 /** Soft studio-style reflections for the characters (helmet shells, grilles, satin shirts). Call once with the renderer. */
@@ -186,6 +190,13 @@ export class PlayerModel {
     this.ball.visible = false;
     this.b.handR.add(this.ball);
     this.ball.position.set(0.024, -0.085, 0.004);
+    // --- the umpire's index finger, straight out of the curled hand: shown when the pose points (OUT)
+    if (umpire) {
+      this.finger = new THREE.Mesh(fingerGeo, fingerMat(this.kit.skin));
+      this.finger.visible = false;
+      this.finger.position.set(0, -0.124, 0.027);
+      this.b.handR.add(this.finger);
+    }
 
     // --- shirt prints: name + number on the back, team emblem on the chest
     if (o.player && !umpire && o.showNumber !== false) {
@@ -555,7 +566,8 @@ export class PlayerModel {
     }
     this.groundFeet(p);
     // the ball sits in the right hand: when the pose says so, or whenever this player is holding it
-    this.ball.visible = (p.ballHand === 'R' || this.holdingBall) && this.showBall !== false;
+    this.ball.visible = !!(p.ballHand === 'R' || this.holdingBall) && this.showBall !== false;
+    if (this.finger) this.finger.visible = p.point > 0;
     // A hand with an IK target (mostly) on it has let go of the bat: the bat is held in the other hand.
     const wL = p.ikL ? (p.ikLw ?? 1) : 0, wR = p.ikR ? (p.ikRw ?? 1) : 0;
     this.gripL = wL < 0.02; this.gripR = wR < 0.02;

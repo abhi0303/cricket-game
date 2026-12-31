@@ -10,9 +10,11 @@ import { FieldMap, chartColor } from './FieldMap.js';
 import { projectionField } from '../game/NetsSim.js';
 import { BATTER_X, STANCE_Z } from '../game/ShotModel.js';
 
+// The shot timing card, under the field chart.
+const TIMING = `<div class="timing hidden"><div class="t-label"></div><div class="t-bar"><i class="z late"></i><i class="z good"></i><i class="z perfect"></i><i class="z good2"></i><i class="z early"></i><b class="t-mark"></b></div><div class="t-ends"><span>Early</span><span>Late</span></div><div class="t-shot"></div></div>`;
+// The caption above the score strip (who is out and how, a no-ball's reason): the umpire signals the rest.
 const HUD_COMMON = `
       <div class="banner hidden"><div class="b-main"></div><div class="b-sub"></div></div>
-      <div class="timing hidden"><div class="t-bar"><i class="z late"></i><i class="z good"></i><i class="z perfect"></i><i class="z good2"></i><i class="z early"></i><b class="t-mark"></b></div><div class="t-label"></div></div>
       <div class="meter hidden"><div class="m-type"></div><div class="m-bar"><i class="m-good"></i><i class="m-perfect"></i><i class="m-over"></i><b class="m-cursor"></b></div><div class="m-power"><i></i></div><div class="m-label"></div></div>
       <div class="prompt hidden"></div>
       <div class="replay-tag hidden"></div>`;
@@ -38,6 +40,7 @@ export class HUD {
       root.innerHTML = `${HUD_TOP_LEFT}
       <div class="hud-right">
         <div class="fieldmap"><canvas aria-label="Standard field"></canvas></div>
+        ${TIMING}
         <div class="nets-card"></div>
         <div class="hints"></div>
       </div>${HUD_COMMON}
@@ -61,6 +64,7 @@ export class HUD {
     root.innerHTML = `<div class="cine-dip" aria-hidden="true"></div>${HUD_TOP_LEFT}
       <div class="hud-right">
         <div class="fieldmap"><canvas aria-label="Field placings"></canvas></div>
+        ${TIMING}
         <div class="hints"></div>
       </div>${HUD_COMMON}
       <div class="cine-cap" aria-live="polite"><div class="cc-main"></div><div class="cc-sub"></div></div>
@@ -209,14 +213,15 @@ export class HUD {
     if (!t || !t.windows) { this.show('.timing', false); return; }
     const { perfect, good, ok } = t.windows;
     const range = ok * 1.25;
-    const pos = Math.max(-1, Math.min(1, t.error / range)); // -1 early .. +1 late
+    const pos = Math.max(-1, Math.min(1, t.error / range)); // -1 early (left) .. +1 late (right)
     const bar = this.q('.t-bar');
     bar.style.setProperty('--p', (perfect / range * 50) + '%');
     bar.style.setProperty('--g', (good / range * 50) + '%');
     bar.style.setProperty('--o', (ok / range * 50) + '%');
-    this.q('.t-mark').style.left = (50 - pos * 50) + '%';
+    this.q('.t-mark').style.left = (50 + pos * 50) + '%';
     const label = { perfect: 'PERFECT', good: 'GOOD', early: 'EARLY', late: 'LATE', 'missed-early': 'WAY TOO EARLY', 'missed-late': 'TOO LATE' }[t.label] || String(t.label || '').toUpperCase();
-    this.set('.t-label', `${label}${t.shot ? ` <small>${esc(t.shot)}</small>` : ''}`);
+    this.set('.t-label', label);
+    this.set('.t-shot', t.shot ? esc(t.shot) : '');
     this.q('.timing').className = 'timing ' + t.label;
   }
 
@@ -504,6 +509,11 @@ function howOut(engine, s) {
   if (o.type === 'lbw') return `lbw b ${pn(o.bowler)}`;
   if (o.type === 'hitwicket') return `hit wicket b ${pn(o.bowler)}`;
   return `b ${pn(o.bowler)}`;
+}
+
+/** "V Kohli  c Smith b Starc  45 (38)": a batter's dismissal for the caption under the score (HTML). */
+export function dismissalLine(engine, id, s) {
+  return `<b>${esc(engine.player(id)?.name || '')}</b> ${howOut(engine, s)} <b>${s.runs}</b> (${s.balls})`;
 }
 
 /** One innings as a TV-style card: team band with the total, batting, fall of wickets, bowling. */

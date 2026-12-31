@@ -15,6 +15,7 @@ import { BOWLING_TYPES, bowlerKph } from './PlayerAttributes.js';
 import { PHYSICS, allowedSpeeds, stockSpeed, defaultLengthTarget } from './PhysicsConfig.js';
 import { clamp } from '../utils/Random.js';
 import { lbwTrack, umpireSaysOut, worthAnAppeal } from './DRS.js';
+import { signalsFor, signalLead, appealAnswerLead } from './UmpireSignals.js';
 
 export const SWING_LEAD = 0.2;          // real seconds from pressing a shot to bat meeting ball
 // Where the bat meets the ball. The bat can only hit the ball where the ball is: a well-timed swing meets it at
@@ -192,7 +193,7 @@ export class DeliverySim {
       { id: this.strikerP.id, player: this.strikerP, x: BATTER_X, z: STANCE_Z, end: 'striker', target: null, v: 0, speed: runnerSpeed(this.strikerP), action: 'stance', actionT: 0 },
       { id: this.nonStrikerP.id, player: this.nonStrikerP, x: -1.05, z: -9.4, end: 'nonStriker', target: null, v: 0, speed: runnerSpeed(this.nonStrikerP), action: 'idle', actionT: 0 },
     ];
-    this.umpire = { x: -0.25, z: -PITCH.half - 1.9, action: 'idle', actionT: 0, signal: null };
+    this.umpire = { x: -0.25, z: -PITCH.half - 1.9, action: 'idle', actionT: 0, signal: null, signals: [] };
     this.legUmpire = { x: -24, z: STANCE_Z, action: 'idle', actionT: 0 };
   }
 
@@ -472,7 +473,10 @@ export class DeliverySim {
     this.ball.state = 'delivery';
     this.setAction(this.bowler, 'follow');
     this.emit('release', { plan: this.plan, noBall: this.noBall });
-    if (this.noBall) this.emit('noBall', { reason: this.noBallReason });
+    if (this.noBall) {
+      this.emit('noBall', { reason: this.noBallReason });
+      this.giveSignals(['noball'], 0.15);   // called as it happens, the arm held out
+    }
 
     // The computer batter reads the ball part of the way down.
     if (this.control.bat === 'ai') {
@@ -638,8 +642,8 @@ export class DeliverySim {
           this.out('lbw', this.strikerP.id, null, 'LBW!');
           return;
         }
-        // Close call turned down: the umpire shakes his head.
-        if (this.lbw) { this.emit('appeal', { denied: true }); this.umpire.signal = 'notout'; this.setAction(this.umpire, 'signal'); }
+        // Close call turned down: the fielders appeal; the umpire gives it not out when the ball is dead.
+        if (this.lbw) this.emit('appeal', { denied: true });
         // Deflects off the pad: leg byes are possible.
         const dir = this.rng.chance(0.6) ? this.rng.range(-150, -40) : this.rng.range(20, 120);
         const v = launchVelocity(this.rng.range(2.5, 6.5), dir, this.rng.range(-5, 12));
@@ -1326,10 +1330,14 @@ export class DeliverySim {
     this.awaitThrow = null;
     if (!this.desc) this.desc = this.contactMade ? describeShot(this.shotResult) : 'Dot ball';
     const r = this.result();
-    // Umpire signal
-    const sig = r.dismissal ? 'out' : r.boundary === 6 ? 'six' : r.boundary === 4 ? (r.runType === 'bat' ? 'four' : 'bye') : r.extra === 'wide' ? 'wide' : r.extra === 'noball' ? 'noball' : null;
-    if (sig) { this.umpire.signal = sig; this.setAction(this.umpire, 'signal'); }
-    else if (this.umpire.signal !== 'notout') this.umpire.signal = null;   // keep a NOT OUT shake going
+    // The umpire's signals, after the appeal for an LBW (the free hit is added by the match, which knows).
+    // An LBW shout is answered once the fielders have appealed: the 'decision' event says when.
+    const given = r.dismissal?.type === 'lbw';
+    const sigs = signalsFor(r, { appealDenied: !r.dismissal && this.lbw?.onField === 'notout' });
+    const lead = this.lbw && (given || !r.dismissal) ? appealAnswerLead(given, this.t - this.lbw.t) : signalLead(r);
+    if (sigs.length) this.giveSignals(sigs, lead);
+    else if (this.umpire.action === 'signal') this.setAction(this.umpire, 'idle');
+    if (this.lbw) this.emit('decision', { at: this.t + lead, out: given });
     // Reactions
     for (const f of this.allFielders) {
       if (r.dismissal) this.setAction(f, 'celebrate');
@@ -1339,6 +1347,18 @@ export class DeliverySim {
     if (sr) this.setAction(sr, 'out');
     else if (r.boundary && this.contactMade) this.setAction(this.strikerRunner, 'celebrate');
     this.emit('dead', { result: r });
+  }
+
+  /**
+   * The umpire gives these signals one after another (see UmpireSignals.js), starting `lead` seconds from now.
+   * signal is the first of them, for anything that only looks at one.
+   */
+  giveSignals(list, lead = 0) {
+    const u = this.umpire;
+    u.signals = list.slice();
+    u.signal = list[0] || null;
+    this.setAction(u, 'signal');
+    u.actionT = -lead;
   }
 
   /** The ball record for the rules engine (CricketRules.applyBall). */

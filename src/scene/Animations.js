@@ -13,7 +13,8 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const ease = t => t * t * (3 - 2 * t);
 
 export function emptyPose() {
-  const p = { root: [0, 0, 0], rootRot: [0, 0, 0], bat: null, ikL: null, ikR: null, ikLw: 1, ikRw: 1, ballHand: null, legIK: 0, ftL: null, ftR: null, poleL: null, poleR: null };
+  // point: the umpire's index finger raised (the OUT signal; see PlayerModel)
+  const p = { root: [0, 0, 0], rootRot: [0, 0, 0], bat: null, ikL: null, ikR: null, ikLw: 1, ikRw: 1, ballHand: null, point: 0, legIK: 0, ftL: null, ftR: null, poleL: null, poleR: null };
   for (const j of JOINTS) p[j] = [0, 0, 0];
   return p;
 }
@@ -36,6 +37,7 @@ export function copyPose(dst, src) {
   dst.ikL = src.ikL ? src.ikL.slice() : null; dst.ikR = src.ikR ? src.ikR.slice() : null;
   dst.ikLw = src.ikLw ?? 1; dst.ikRw = src.ikRw ?? 1;
   dst.ballHand = src.ballHand;
+  dst.point = src.point || 0;
   dst.legIK = src.legIK || 0;
   for (const k of OPT) dst[k] = src[k] ? src[k].slice() : null;
   return dst;
@@ -58,6 +60,7 @@ export function blendPose(out, a, b, t) {
     out[kw] = lerp(wa, wb, t);
   }
   out.ballHand = t < 0.5 ? a.ballHand : b.ballHand;
+  out.point = t < 0.5 ? a.point || 0 : b.point || 0;
   // IK fades in/out; targets are kept from whichever side has them
   out.legIK = lerp(a.legIK || 0, b.legIK || 0, t);
   for (const k of OPT) out[k] = a[k] && b[k] ? lerpN(a[k], b[k], t) : (a[k] || b[k]) ? (b[k] || a[k]).slice() : null;
@@ -538,6 +541,10 @@ function diveClip(s) {
 /** When the hands meet the ball in each taking clip (s from the clip start). */
 export const TAKE_CT = { takeHigh: 0.22, takeChest: 0.2, takeLow: 0.24, takePickup: 0.28, takeBarrier: 0.24, takeDiveL: 0.32, takeDiveR: 0.32 };
 
+// The umpire's legs while signalling: knees a little bent, as he stands.
+const UMP_LEGS = { thighL: [-6, 0, 6], thighR: [-6, 0, -6], shinL: [10, 0, 0], shinR: [10, 0, 0] };
+const umpLegs = p => { for (const [k, v] of Object.entries(UMP_LEGS)) p[k] = v.slice(); };
+
 const CLIPS = {
   idle: proc(3, (t, p) => {
     p.torso = [2 + S(t * 2) * 1.2, 0, 0];
@@ -733,19 +740,48 @@ const CLIPS = {
     p.torso = [12 + S(t) * 1, 0, 0]; p.head = [-10, 0, 0];
     p.thighL = [-12, 0, 8]; p.thighR = [-12, 0, -8]; p.shinL = [22, 0, 0]; p.shinR = [22, 0, 0]; p.root = [0, -0.04, 0];
   }),
-  sig_out: keyed(2.5, [[0, {}], [0.3, { armR: [-175, 0, -8], foreR: [0, 0, 0] }], [2.5, { armR: [-175, 0, -8] }]]),
-  sig_four: proc(2.5, (t, p) => { p.armR = [-90, 0, -10]; p.foreR = [0, 0, 0]; p.armR[1] = S(t * 7) * 45; p.torso = [0, 0, 0]; }),
-  sig_six: keyed(2.5, [[0, {}], [0.3, { armL: [-178, 0, 8], armR: [-178, 0, -8], foreL: [0, 0, 0], foreR: [0, 0, 0] }], [2.5, { armL: [-178, 0, 8], armR: [-178, 0, -8] }]]),
-  sig_wide: keyed(2.5, [[0, {}], [0.3, { armL: [0, 0, 90], armR: [0, 0, -90], foreL: [0, 0, 0], foreR: [0, 0, 0] }], [2.5, { armL: [0, 0, 90], armR: [0, 0, -90] }]]),
-  sig_noball: keyed(2.5, [[0, {}], [0.3, { armR: [0, 0, -90], foreR: [0, 0, 0] }], [2.5, { armR: [0, 0, -90] }]]),
-  // NOT OUT: shake of the head, hands folded in front
+  // Signals: legs a touch bent like the stance, the arm up in 0.3 s and held. Each lasts at least as long as
+  // UmpireSignals.SIGNAL_DUR gives it.
+  // OUT: the forearm raised in front of the face, finger up (the arm bent, unlike a bye's straight arm)
+  sig_out: keyed(2.5, [
+    [0, { ...UMP_LEGS }],
+    [0.32, { ...UMP_LEGS, armR: [-140, 0, -12], foreR: [-34, 0, 0], head: [-6, 0, 0], torso: [-2, 0, 0], point: 1 }],
+    [2.5, { ...UMP_LEGS, armR: [-143, 0, -12], foreR: [-30, 0, 0], head: [-6, 0, 0], torso: [-2, 0, 0], point: 1 }],
+  ]),
+  // FOUR: the arm waved to and fro across the chest
+  sig_four: proc(2.5, (t, p) => {
+    umpLegs(p);
+    const up = Math.min(1, t / 0.25);
+    p.armR = [-88 * up, S(t * 7.5) * 48 * up, -8]; p.foreR = [-8, 0, 0];
+    p.torso = [2, S(t * 7.5) * 6 * up, 0];
+  }, false),
+  sig_six: keyed(2.5, [[0, { ...UMP_LEGS }], [0.3, { ...UMP_LEGS, armL: [-176, 0, 9], armR: [-176, 0, -9], foreL: [0, 0, 0], foreR: [0, 0, 0], head: [-8, 0, 0] }], [2.5, { ...UMP_LEGS, armL: [-176, 0, 9], armR: [-176, 0, -9], head: [-8, 0, 0] }]]),
+  sig_wide: keyed(2.5, [[0, { ...UMP_LEGS }], [0.3, { ...UMP_LEGS, armL: [0, 0, 90], armR: [0, 0, -90], foreL: [0, 0, 0], foreR: [0, 0, 0] }], [2.5, { ...UMP_LEGS, armL: [0, 0, 90], armR: [0, 0, -90] }]]),
+  sig_noball: keyed(2.5, [[0, { ...UMP_LEGS }], [0.3, { ...UMP_LEGS, armR: [0, 0, -90], foreR: [0, 0, 0], head: [0, -14, 0] }], [2.5, { ...UMP_LEGS, armR: [0, 0, -90], head: [0, -14, 0] }]]),
+  // NOT OUT: a shake of the head, hands folded in front
   sig_notout: proc(2.5, (t, p) => {
     p.armL = [-30, 0, 8]; p.armR = [-30, 0, -8]; p.foreL = [-75, 0, -25]; p.foreR = [-75, 0, 25];
     p.torso = [8, 0, 0];
     p.head = [-6, t < 1.4 ? Math.sin(t * 13) * 28 * (1 - t / 1.4) : 0, 0];
     p.thighL = [-10, 0, 8]; p.thighR = [-10, 0, -8]; p.shinL = [18, 0, 0]; p.shinR = [18, 0, 0];
-  }),
-  sig_bye: keyed(2.5, [[0, {}], [0.3, { armR: [-165, 0, -5], foreR: [0, 0, 0] }], [2.5, { armR: [-165, 0, -5] }]]),
+  }, false),
+  // BYE: an open hand raised straight above the head
+  sig_bye: keyed(2.5, [[0, { ...UMP_LEGS }], [0.3, { ...UMP_LEGS, armR: [-168, 0, -4], foreR: [0, 0, 0] }], [2.5, { ...UMP_LEGS, armR: [-168, 0, -4] }]]),
+  // LEG BYE: the right knee raised and touched with the right hand
+  sig_legbye: keyed(2.5, [
+    [0, { ...UMP_LEGS }],
+    [0.35, { thighL: [-6, 0, 6], shinL: [10, 0, 0], thighR: [-72, 0, -6], shinR: [78, 0, 0], footR: [10, 0, 0], armR: [-22, 0, -8], foreR: [-48, 0, 0], torso: [14, 0, 0], head: [-6, 0, 0], armL: [-12, 0, 16] }],
+    [1.5, { thighL: [-6, 0, 6], shinL: [10, 0, 0], thighR: [-70, 0, -6], shinR: [76, 0, 0], footR: [10, 0, 0], armR: [-20, 0, -8], foreR: [-46, 0, 0], torso: [14, 0, 0], head: [-6, 0, 0], armL: [-12, 0, 16] }],
+    [1.85, { ...UMP_LEGS }],
+    [2.5, { ...UMP_LEGS }],
+  ]),
+  // FREE HIT: a raised hand circled above the head
+  sig_freehit: proc(2.5, (t, p) => {
+    umpLegs(p);
+    const up = Math.min(1, t / 0.3), w = t * 8;
+    p.armR = [-150 * up + S(w) * 14 * up, C(w) * 16 * up, -12]; p.foreR = [-28 * up, 0, 0];
+    p.head = [-8, 0, 0];
+  }, false),
 };
 for (const [k, v] of Object.entries(SHOT_CLIPS)) CLIPS['shot_' + k] = v;
 

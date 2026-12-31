@@ -71,7 +71,7 @@ export class CameraManager {
         if (v) { const k = FOLLOW_LEAD; p.target[0] += v.x * k; p.target[2] += v.z * k; }
         break;
       }
-      case 'cinematic': p = cinematicCam(this.opts.kind, { ...ctx, t: this.modeT, exit: this.opts.exit, end: this.opts.end }); break;
+      case 'cinematic': p = cinematicCam(this.opts.kind, { ...ctx, t: this.modeT, exit: this.opts.exit, end: this.opts.end, umpire: this.opts.umpire, variant: this.opts.variant }); break;
       // a shot given each frame (between balls; see BreakDirector), in the delivery frame
       case 'scripted': {
         const s = ctx.shot || this.lastShot;
