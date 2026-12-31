@@ -4,7 +4,14 @@
 // (BatSweep from the shadow's own shot) at every frame near the predicted contact, and a digest of what the sim did
 // (outcome, runs, the ball's path after the shot, the RNG) so a legacy run and a shadow run can be compared.
 //   npm start, then: BASE=http://127.0.0.1:8000 MODE=shadow node scripts/verify/shadowLive.mjs [balls] [fps] [out.json]
-// MODE: legacy (no flag), shadow, sync.
+// MODE: legacy (no flag), shadow, sync. FLIGHTGUARD=1 (P3A): the guard also moves while the ball is in the air, along a
+// track of sim time (across at 0.8 of the guard's speed for a sixth of a second of delivery time, stopping two 30 fps
+// frames or more before the press, its corners on sixths of a second after the release: on frames at 30, 60 and 144
+// fps, as the sim releases on a frame and runs at the delivery's fixed time scale until the shot; the same motion
+// after the release at any frame rate, though the release itself comes up to a frame apart), so the feet are still stepping
+// when the shot is played; each ball then records the feet (sync: the shot's frozen shuffle track and the feet at
+// contact from it, and the view's against it every frame; legacy: the view's feet at the frame nearest contact and
+// once settled).
 import { writeFileSync } from 'node:fs';
 import { launch, BASE } from './cdp.mjs';
 
@@ -25,6 +32,7 @@ try {
     window.__DS = await import('./src/game/DeliverySim.js');
     window.__A = await import('./src/scene/Animations.js');
     window.__BG = await import('./src/scene/BatGuard.js');
+    window.__CS = await import('./src/game/CreaseShuffle.js');
   })()`);
   const INPUTS = [
     ['defend-front', 'defend', 0, 1], ['defend-back', 'defend', 0, -1], ['straightDrive', 'ground', 0, 1], ['coverDrive', 'ground', 1, 1],
@@ -47,7 +55,7 @@ try {
     const r = await c.eval(`(() => {
       const g = __game, app = g.app, dt = ${1 / FPS};
       const frame = () => { g.input.update(); const cx = app.update(dt); g.stadium.update(dt, 0); g.cameras.update(dt, cx || {}); };
-      const sim = app.match.sim, view = g.view;
+      const sim = app.match.sim, view = g.view, tBase = sim.t;   // (the frames from here are tBase + i dt, at any fps)
       for (let i = 0; i < 4000 && sim.phase !== 'flight'; i++) {
         if (Math.abs(sim.guard - ${guard}) > 1e-6 && (sim.phase === 'ready' || sim.phase === 'runup')) { const step = __SM.GUARD.speed * Math.min(0.05, dt) * sim.scale; sim.moveGuard(Math.max(-1, Math.min(1, (${guard} - sim.guard) / step)), dt); }
         frame();
@@ -58,17 +66,45 @@ try {
       const pressT = tc - __DS.SWING_LEAD * sim.deliveryScale + ${err} * sim.deliveryScale;
       // to the first frame at or past pressT, then the press back-dated to exactly pressT (inputShot's age: how long ago
       // the key went down, real seconds; under a frame)
-      for (let i = 0; i < 4000 && sim.phase === 'flight' && sim.t < pressT; i++) frame();
+      // FLIGHTGUARD: the guard's track in the air (sim time), followed exactly frame by frame
+      // (laid from the release, which the sim times to a frame, by the press's time after it, the same at any fps)
+      const sc = sim.scale, unit = sc / 6, cStart = sim.tRelease + (Math.floor((pressT - sim.tRelease - 2 * sc / 30) / unit + 1e-9) - 1) * unit, cStop = cStart + unit;
+      const onFrame = (sim.tRelease - tBase) / (Math.min(0.05, dt) * sc);
+      const fg = ${process.env.FLIGHTGUARD === '1' ? 1 : 0} && cStart > sim.tRelease + 1e-9, g0 = sim.guard, way = g0 > 0 ? -1 : 1;
+      const G = t => g0 + way * 0.8 * __SM.GUARD.speed * Math.min(Math.max(t - cStart, 0), unit);
+      let scaleDrift = 0;
+      for (let i = 0; i < 4000 && sim.phase === 'flight' && sim.t < pressT; i++) {
+        if (fg) {
+          const h = Math.min(0.05, dt) * sim.scale, want = G(sim.t + h);
+          if (want !== sim.guard) sim.moveGuard((want - sim.guard) / (__SM.GUARD.speed * h), dt);
+          scaleDrift = Math.max(scaleDrift, Math.abs(sim.scale - sc));
+        }
+        frame();
+      }
       const age = Math.max(0, (sim.t - pressT) / sim.scale);
       const ok = sim.phase === 'flight' && sim.inputShot({ button: '${button}', sx: ${sx}, sy: ${sy}, age });
       if (!ok) return { skip: 'shot not taken', phase: sim.phase };
       const S = view.contactShadow, sweep = new __BS.BatSweep(), f = __BS.newBatFrame(), cmp = [];
       const tContact = sim.shot.contact.t, t0 = sim.shot.pressT;
       let frames = 0, sv0 = null;   // (the view hears of the shot on the next frame)
+      const feet = { near: null, nearDt: Infinity, settled: null, viewVsTrack: 0, track: null };
       for (let i = 0; i < Math.round(3 / dt) && sim.phase !== 'dead'; i++) {
         frame(); frames++;
         sv0 = sv0 || view.shotView;
         const m = view.strikerModel(), sv = view.shotView, spec = S?.pending?.spec || (S?.last?.rec.t0 === sv?.t0 ? S.last.spec : null);
+        // the feet: the view's (shuffleFeet's offsets) near contact and once settled, and in sync mode against the track
+        const ap = m?.shuf?.applied;
+        if (ap?.L && ap?.R && sv === sv0) {
+          const v = [ap.L[0], ap.L[1], ap.R[0], ap.R[1]];
+          if (Math.abs(sim.t - tContact) < Math.abs(feet.nearDt)) { feet.near = v; feet.nearDt = sim.t - tContact; }
+          if (!feet.settled && sim.t >= t0 + 0.7) feet.settled = v;
+          const tr = m.shuffleTrack;
+          if (tr) {
+            feet.track = feet.track || tr;
+            const f = __CS.feetAt(tr, sim.t, undefined, m.shuf.g);
+            feet.viewVsTrack = Math.max(feet.viewVsTrack, Math.abs(f.L[0] - v[0]), Math.abs(f.L[1] - v[1]), Math.abs(f.R[0] - v[2]), Math.abs(f.R[1] - v[3]));
+          }
+        }
         if (!S || !m || !sv || sv !== sv0 || !spec || !m.bat?.visible) continue;
         sweep.setShot(spec);
         const want = sweep.clipAt(sim.t);
@@ -134,7 +170,9 @@ try {
       const rngState = JSON.stringify(sim.rng);
       const bat = sim.bat ? sim.bat.p?.slice?.(0, 1) : null;
       const digest = JSON.stringify({ res: res && { r: res.result, e: res.edgeType, why: res.reason, sid: res.shotId, l: res.launch }, t: +sim.t.toFixed(9), ball: sim.ball?.p, rng: rngState, desc: sim.desc, runs: sim.runs ?? null, out: sim.outInfo ?? null, contactAt: sim.contactAt ?? null, guard: sim.guard, pressT: sim.shot?.pressT, tc: tContact });
-      return { input: '${name}', err: ${err}, guard: +sim.guard.toFixed(3), tRelease: sim.tRelease, pressRel: sim.shot.pressT - sim.tRelease, tContactRel: tContact - sim.tRelease,
+      if (feet.track) feet.atContact = __CS.feetAt(feet.track, tContact);
+      feet.spec = !!(S?.last?.spec?.shuffle && JSON.stringify(S.last.spec.shuffle) === JSON.stringify(feet.track));
+      return { flightGuard: fg ? { from: g0, start: cStart - sim.tRelease, stop: cStop - sim.tRelease, scaleDrift, releaseFrames: onFrame } : null, feet, input: '${name}', err: ${err}, guard: +sim.guard.toFixed(3), tRelease: sim.tRelease, pressRel: sim.shot.pressT - sim.tRelease, tContactRel: tContact - sim.tRelease,
         legacy: res && { result: res.result, edgeType: res.edgeType || null, reason: res.reason || null }, rec: rec && rec.t0 === t0 ? rec : null, cmp, digest, frames, padCheck,
         spec: S?.last?.rec?.t0 === t0 ? { feet: S.last.spec.feet, aim: S.last.spec.aim && { d: S.last.spec.aim.d, miss: S.last.spec.aim.miss, footFix: S.last.spec.aim.footFix }, x: S.last.spec.x, rate: S.last.spec.rate, t0: S.last.spec.t0 - sim.tRelease } : null };
     })()`);

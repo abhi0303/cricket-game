@@ -12,12 +12,13 @@
 // Not modelled (the rendered bat can differ from this inside these): the cross-fade into the shot clip (over by
 // about clip time 0.08-0.10), the guards that turn the bat out of the worn body and pads (PlayerModel.keepBatOffPads
 // / keepBatOffBody / smoothGuard: off within 0.012 of contact for the body and 0.05 for the pads, in clip time), and
-// the crease shuffle's foot offsets unless they are given (shot.feet).
+// the crease shuffle's foot offsets unless they are given (shot.feet, or in sync mode the shot's shuffle track).
 import { getClip, emptyPose, CONTACT_T, BEATEN_AT, BEATEN_OF, DEFENCE_AIM } from '../scene/Animations.js';
 import { shotClipTime } from '../scene/Motion.js';
 import { LIMB, HIP_HEIGHT, rigOffsets } from '../scene/Rig.js';
 import { BAT_LEN, SWEET, GRIP } from './BatGeometry.js';
 import { aimBat, aimApplies, clamp01 } from './SwingAim.js';
+import { feetAt } from './CreaseShuffle.js';
 
 const DEG = Math.PI / 180;
 const REACH = LIMB.upper + LIMB.fore + 0.075 - 0.012;   // shoulder to grip, as PlayerModel.fitBat
@@ -278,7 +279,8 @@ export function clipReach(name, body = 'fielder') {
  * x/z/yaw where the striker's root stands, scale the whole model's scale (Rig.playerScale: height scale times the worn
  * body's size fix), missed whether it is played and missed (the beaten clip takes over after BEATEN_AT), body the worn
  * body ('fielder' by default, as in a match; null for the built-in one), feet the crease shuffle's foot offsets
- * ({ L: [dz, lift], R: [dz, lift] }, PlayerModel.shuf.applied; none when the feet are under the body).
+ * ({ L: [dz, lift], R: [dz, lift] }, PlayerModel.shuf.applied; none when the feet are under the body), or in sync mode
+ * shuffle, the shot's frozen shuffle track (CreaseShuffle.freeze: the feet's steps through the shot, by sim time).
  */
 export class BatSweep {
   constructor(shot = null) {
@@ -310,8 +312,10 @@ export class BatSweep {
     if (!p.bat) return null;
     if (aimApplies(aim, name)) aimBat(aim, p, ct, name);
     // the crease shuffle's foot offsets (PlayerModel.shuffleFeet): a foot left a little past the body after moving
-    // across keeps its offset through the shot
-    const feet = this.shot?.feet;
+    // across keeps its offset through the shot; in sync mode they follow the shot's frozen track (CreaseShuffle), at
+    // the sim time asked for (at), else the time this clip time is reached before contact
+    const sh = this.shot, tr = sh?.shuffle;
+    const feet = tr ? feetAt(tr, this._feetT ?? sh.t0 + Math.min(ct, CONTACT_T) / sh.rate, this._feet || (this._feet = { L: [0, 0], R: [0, 0] })) : sh?.feet;
     if (feet && p.legIK > 0.001 && p.ftL && p.ftR) {
       for (let k = 0; k < 2; k++) {
         const o = k === 0 ? feet.L : feet.R, ft = k === 0 ? p.ftL : p.ftR;
@@ -331,7 +335,10 @@ export class BatSweep {
   /** The bat at sim time t, in the delivery frame. */
   at(t, out = newBatFrame()) {
     const c = this.clipAt(t);
-    return this.batAt(c.clip, c.ct, out, this.shot.aim, this.shot);
+    this._feetT = t;
+    const r = this.batAt(c.clip, c.ct, out, this.shot.aim, this.shot);
+    this._feetT = null;
+    return r;
   }
 
   /**
@@ -344,7 +351,7 @@ export class BatSweep {
     let r = clipReach(s.clip, body);
     if (s.missed && s.clip !== 'shot_leave') r = Math.max(r, clipReach(BEATEN_OF[s.clip] || 'beatenBack', body));
     if (a) r += Math.hypot(a.d[0], a.d[1], a.d[2]) + (a.miss ? Math.hypot(a.miss[0], a.miss[1], a.miss[2]) : 0) + (a.high ? 0.3 : 0);
-    if (s.feet) r += 0.05;   // the crease shuffle's feet move the hips a little
+    if (s.feet || s.shuffle) r += 0.05;   // the crease shuffle's feet move the hips a little
     out.c[0] = s.x; out.c[1] = HIP_HEIGHT * s.scale; out.c[2] = s.z;
     out.r = (r + 0.2) * s.scale;   // + the blade round its axis (under 9 cm) and the reach fit's slide
     return out;

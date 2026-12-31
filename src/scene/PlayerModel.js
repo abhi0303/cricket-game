@@ -15,12 +15,11 @@ import { GazeSpring, lookAngles, headTarget, unwrapYaw, limitTurn, HEAD_LIMITS }
 import { ellipseDepth, clearTurn, guardWeights } from './BatGuard.js';
 import { smooth, clamp01, aimBat, batAcross } from '../game/SwingAim.js';
 import { hashStr, heightScaleFor } from './Rig.js';
+import { STEP, CreaseShuffle } from '../game/CreaseShuffle.js';
 
 const DEG = Math.PI / 180;
-// Side-steps when the striker shuffles across the crease: step time (s), foot lift (m), how far a foot may trail
-// the moving body before it steps, the gap left when settling (behind / past the body), the longest step, how
-// far ahead a step lands (m), and how far through its step one foot is before the other may lift.
-const STEP = { dur: 0.16, lift: 0.07, trail: 0.08, settle: 0.02, over: 0.16, maxLen: 0.42, ahead: 0.16, gate: 0.65 };
+// Side-steps when the striker shuffles across the crease (CreaseShuffle.STEP: step time, foot lift, how far a foot may
+// trail the moving body before it steps, ...). The fixed-clock machine there is sync mode's; this file's is legacy's.
 const SKINS = ['#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#ffdbac', '#a8714a', '#d9a066', '#6b4127'];
 const HAIR = ['#17110d', '#2b1d14', '#3d2a1a', '#5a3b22', '#8a6238', '#121212', '#6e6e6e'];
 const STYLES = ['short', 'short', 'buzz', 'curly', 'long', 'short', 'bald', 'buzz'];
@@ -397,10 +396,13 @@ export class PlayerModel {
    * sliding. g = null stops it. Call before play(); the steps go into the pose's foot targets, so
    * replays keep them.
    */
-  setShuffle(g, time = 0) {
-    if (g == null) { this.shuf = null; return; }
+  setShuffle(g, time = 0, ticked = false) {
+    if (g == null) { this.shuf = null; this.tick = null; return; }
     g /= this.heightScale;
-    const s = this.shuf;
+    // sync mode: the same steps on a fixed clock (CreaseShuffle), the same at any frame rate
+    if (ticked) { this.shuf = (this.tick ??= new CreaseShuffle()).update(g, time); return; }
+    this.tick = null;
+    const s = this.shuf instanceof CreaseShuffle ? null : this.shuf;
     if (!s || time < s.time || Math.abs(g - s.g) > 0.3) {   // first frame, new ball or a jump: plant both feet
       this.shuf = { g, time, v: 0, L: { z: g, step: null }, R: { z: g, step: null }, applied: null };
       return;
@@ -435,10 +437,30 @@ export class PlayerModel {
     }
   }
 
+  /**
+   * Sync mode, at the shot's start: freeze the shuffle into the track its feet follow through the shot (CreaseShuffle
+   * .freeze; g as setShuffle's, the guard the shot is played from, at the press). Null without the fixed-clock shuffle.
+   */
+  freezeShuffle(g, time) { return this.tick ? this.tick.freeze(g / this.heightScale, time) : null; }
+
+  /** The frozen shuffle track (sync mode, after freezeShuffle), for BatSweep's shot.shuffle; else null. */
+  get shuffleTrack() { return this.tick?.track ?? null; }
+
   /** Write the shuffle into the foot targets: planted feet stay where they landed, a stepping foot lifts. */
   shuffleFeet(p) {
     const s = this.shuf;
     if (!s || !(p.legIK > 0.001 && p.ftL && p.ftR)) { if (s) s.applied = null; return; }
+    if (s === this.tick) {
+      const fe = s.feet();
+      s.applied = {};
+      for (const side of ['L', 'R']) {
+        const ft = p['ft' + side];
+        ft[1] += fe[side][0];
+        ft[4] = (ft[4] || 0) + fe[side][1];
+        s.applied[side] = [fe[side][0], fe[side][1]];
+      }
+      return;
+    }
     s.applied = {};
     for (const side of ['L', 'R']) {
       const f = s[side], ft = p['ft' + side];

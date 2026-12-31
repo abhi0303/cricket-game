@@ -55,6 +55,8 @@ export class MatchView {
     // (loaded only then, so legacy batting loads none of it)
     const mode = contactMode();
     this.contactShadow = null;
+    // sync mode: the crease shuffle on a fixed clock, frozen at the shot into the track BatSweep shares (CreaseShuffle)
+    this.tickShuffle = mode === 'sync';
     this.contactReady = mode === 'legacy' ? Promise.resolve(null)
       : import('../game/ContactShadow.js').then(M => {
         this.contactShadow = new M.ContactShadow({ mode });
@@ -235,6 +237,8 @@ export class MatchView {
         // tEnd: when the eyes reach the point of contact (a leave: when the ball passes the bat)
         const tEnd = ev.shotId === 'leave' ? (sim.tBallAtBatter ?? tContact) : tContact;
         this.shotView = { clip, t0: ev.t, rate, blend, foot: ev.shotId === 'sweep' ? 'front' : ev.foot, stepOut: !!ev.stepOut, planned: !!ev.outcome, tEnd };
+        // sync mode: the feet's steps through the shot, fixed now (the guard stays where the shot was played from)
+        if (this.tickShuffle) this.strikerModel()?.freezeShuffle((BATTER_X + (sim.guard || 0)) - BATTER_X, ev.t);
         this.aimStrikerShot(clip, tContact, !!ev.stepOut, ev.outcome, rate);
         if (this.contactShadow) this.shadowBegin(ev, tContact);
         break;
@@ -276,9 +280,9 @@ export class MatchView {
   shadowSpec(m, sv, missed) {
     const a = m.batAim;
     const aim = a ? { ...a, d: a.d.slice(), miss: a.miss ? a.miss.slice() : null, footFix: a.footFix ? a.footFix.slice() : a.footFix } : null;
-    const f = m.shuf?.applied;
+    const f = m.shuf?.applied, shuffle = m.shuffleTrack;
     return { clip: sv.clip, t0: sv.t0, rate: sv.rate, aim, x: m.root.position.x, z: m.root.position.z, yaw: m.root.rotation.y, scale: m.root.scale.x,
-      missed, body: m.body ? m.bodyName : null, feet: f ? { L: f.L ? f.L.slice() : null, R: f.R ? f.R.slice() : null } : null };
+      missed, body: m.body ? m.bodyName : null, feet: !shuffle && f ? { L: f.L ? f.L.slice() : null, R: f.R ? f.R.slice() : null } : null, shuffle };
   }
 
   /** At the shot's start: predict the swing as aimed (all of it for a planned shot or a leave). */
@@ -463,7 +467,7 @@ export class MatchView {
   syncActor(actor, v, t, dt) {
     const p = this.actorPose(actor, v, t, _pose);
     const m = v.model;
-    m.setShuffle(p.shuffle, t);
+    m.setShuffle(p.shuffle, t, this.tickShuffle);
     m.setGaze(p.gaze, p.gazeW);
     if (v.kind === 'umpire') m.root.visible = !this.hideUmpire;
     m.setLook(p.watch && this.lookAt ? this.lookAt : null);
