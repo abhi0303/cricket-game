@@ -20,11 +20,11 @@ try {
   await c.eval(`localStorage.clear()`); await c.sleep(800);
   await c.eval(`(() => { const a = __game.app; a.settings.format = 'limited'; a.settings.overs = 20; a.settings.autoReplay = false; a.settings.cinematics = false; __game.frozen = true; __reseed(20261231); a.startMatch({ userWon: true, decision: 'bat' }); })()`);
   await c.eval(`(async () => {
-    window.__BS = await import('/src/game/BatSweep.js');
-    window.__SM = await import('/src/game/ShotModel.js');
-    window.__DS = await import('/src/game/DeliverySim.js');
-    window.__A = await import('/src/scene/Animations.js');
-    window.__BG = await import('/src/scene/BatGuard.js');
+    window.__BS = await import('./src/game/BatSweep.js');
+    window.__SM = await import('./src/game/ShotModel.js');
+    window.__DS = await import('./src/game/DeliverySim.js');
+    window.__A = await import('./src/scene/Animations.js');
+    window.__BG = await import('./src/scene/BatGuard.js');
   })()`);
   const INPUTS = [
     ['defend-front', 'defend', 0, 1], ['defend-back', 'defend', 0, -1], ['straightDrive', 'ground', 0, 1], ['coverDrive', 'ground', 1, 1],

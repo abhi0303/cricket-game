@@ -10,7 +10,7 @@ try {
   await openShowcase(c, 'fielder');
   for (let i = 0; i < 60; i++) { if (await c.eval('__showcase.cast[0].m.bat.children.length > 2').catch(() => false)) break; await c.sleep(200); }
   const r = await c.eval(`(async () => {
-    const BC = await import('/src/game/BatContact.js'), H = await import('/src/game/BatHulls.js'), CG = await import('/src/scene/CharacterGeometry.js');
+    const BC = await import('./src/game/BatContact.js'), H = await import('./src/game/BatHulls.js'), CG = await import('./src/scene/CharacterGeometry.js');
     const m = __showcase.cast[0].m, T = __showcase.THREE;
     m.root.updateMatrixWorld(true);
     const out = {};
