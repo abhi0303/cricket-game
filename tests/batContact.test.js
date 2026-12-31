@@ -14,6 +14,7 @@ import { guardWeights, GUARD_WINDOW } from '../src/scene/BatGuard.js';
 import { shotClipFor, shotRate } from '../src/game/SwingAim.js';
 import { Path } from '../src/game/BallPhysics.js';
 import { CONTACT_T, CLIPS } from '../src/scene/Animations.js';
+import { wornShin } from '../src/game/WornLegs.js';
 import { playerScale, WORN_RIG } from '../src/scene/Rig.js';
 import { BATTER_X, STANCE_Z, shotFromInput, contactZ } from '../src/game/ShotModel.js';
 import { SWING_LEAD } from '../src/game/DeliverySim.js';
@@ -301,9 +302,9 @@ test('a ball well clear of the swing: no contact, ruled out by the reach sphere 
 // ------------------------------------------------------------------ the pads
 test('pad before bat: a ball onto the front pad is a pad first; onto the middle, the bat; no pads on the built-in body', () => {
   const { sweep, t0, tContact } = swing('shot_defend', { body: 'fielder' });
-  // where the front (left) pad's box is at contact, from BatSweep's own legs
+  // where the front (left) pad's box is at contact: on the worn body's shin, solved from BatSweep's legs
   sweep.at(tContact, newBatFrame());
-  const box = padBoxes('fielder').L, sh = sweep.rig.shin.L, sp = sweep.shot;
+  const box = padBoxes('fielder').L, sh = wornShin(WORN_RIG.fielder.legs, sweep.rig, 'L', undefined, sweep.shot.scale), sp = sweep.shot;
   const rot = (q, v) => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + y * tz - z * ty, v[1] + w * ty + z * tx - x * tz, v[2] + w * tz + x * ty - y * tx]; };
   const cr = rot(sh.q, box.c).map((v, i) => v + sh.p[i]), c = Math.cos(sp.yaw), s = Math.sin(sp.yaw);
   const P = [sp.x + sp.scale * (cr[0] * c + cr[2] * s), sp.scale * cr[1], sp.z + sp.scale * (-cr[0] * s + cr[2] * c)];

@@ -100,7 +100,7 @@ export class BatRig {
     this.shoulder = { L: v3(), R: v3() };
     this.ankle = { L: v3(), R: v3() };
     this.hipShift = 0;   // how far groundFeet moved the hips (m, + up)
-    this.shin = { L: { p: v3(), q: q4() }, R: { p: v3(), q: q4() } };   // the shin bones (knee, rotation), root space
+    this.shin = { L: { p: v3(), q: q4(), tq: q4() }, R: { p: v3(), q: q4(), tq: q4() } };   // the shin bones (knee, rotation; tq: the thigh's), root space
     this._t = Array.from({ length: 12 }, v3);
     this._q = Array.from({ length: 6 }, q4);
   }
@@ -131,7 +131,7 @@ export class BatRig {
       k[0] += th[0]; k[1] += th[1]; k[2] += th[2];
       rotate(k, this.hipsQ, k);
       k[0] += this.hipsP[0]; k[1] += this.hipsP[1]; k[2] += this.hipsP[2];
-      qmul(S.q, qmul(S.q, this.hipsQ, qt), qs);
+      qmul(S.q, qmul(S.tq, this.hipsQ, qt), qs);
     }
     // groundFeet: small proportion errors are corrected so the soles stay on the grass (real jumps are kept)
     let minY = Infinity;

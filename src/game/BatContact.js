@@ -18,7 +18,9 @@
 // moment and `synced` (both 0: the drawn bat is exactly the one the ball met).
 //
 // The pads (pad before bat): a worn body's leg pads, each the pad model's own stack of convex sections (BatHulls.js
-// HULLS.pad) placed on a shin bone as the worn pad is (Rig.js WORN_RIG[body].pads), posed by BatSweep's own legs; they
+// HULLS.pad) placed on its shin bone as the worn pad is (Rig.js WORN_RIG[body].pads). The worn body's legs are its own
+// length, posed from ours by RiggedBody's leg IK, which WornLegs.js does headlessly from BatSweep's legs (P3A: P2 hung
+// the pads on our shins, up to 19 mm from where they are drawn; now within 0.06 mm, scripts/verify/capturePads.mjs); they
 // are searched alongside the bat (their own speed bound in the same cells) and the first touch on either is reported:
 // result.pad (when and which pad) and result.order ('pad' when the ball meets a pad first). The built-in body has none
 // (nor do its guards).
@@ -33,6 +35,7 @@ import { SWEET } from './BatGeometry.js';
 import { newBatFrame } from './BatSweep.js';
 import { guardWeights } from '../scene/BatGuard.js';
 import { WORN_RIG } from '../scene/Rig.js';
+import { wornShin } from './WornLegs.js';
 
 export const BALL_RADIUS = PHYSICS.ballRadius;
 /** Zone boundaries (bat-space y, m) and the blade's middle band about the sweet spot. */
@@ -229,7 +232,7 @@ export class PathBall {
 // ------------------------------------------------------------------ the pads
 const PADS = new Map();
 /**
- * A worn body's leg pads in our shin bones' frames (root units): per side the pad's own axes (a, three unit vectors)
+ * A worn body's leg pads in its shin bones' frames (root units): per side the pad's own axes (a, three unit vectors)
  * and origin (o), in which BatHulls' pad stack is (mx -1: this pad is the model mirrored in its own x, as the right
  * one is drawn); and its box (centre c, half sizes h along a, diag) for the speed bound. Null for a body without pads
  * (the built-in one).
@@ -268,7 +271,7 @@ export function newContact() {
 }
 
 const ZERO3 = () => [0, 0, 0];
-const padState = () => ({ L: { c: [0, 0, 0], q: [0, 0, 0, 1] }, R: { c: [0, 0, 0], q: [0, 0, 0, 1] } });
+const padState = () => ({ L: { p: [0, 0, 0], q: [0, 0, 0, 1] }, R: { p: [0, 0, 0], q: [0, 0, 0, 1] } });
 const qrot = (o, q, v) => {
   const qx = q[0], qy = q[1], qz = q[2], qw = q[3], vx = v[0], vy = v[1], vz = v[2];
   const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
@@ -313,14 +316,15 @@ export class BatContact {
     return this.shape.distance(q[0], q[1], q[2], normal) * s - this.radius;
   }
 
-  /** The shins BatSweep's rig has just posed, into frame f's pad state (root space). False without a rig. */
+  /**
+   * The worn body's shins (what its pads hang on) for the legs BatSweep's rig has just posed, into frame f's pad state
+   * (root space): RiggedBody's leg solve, headless (WornLegs.js). False without a rig or a worn body.
+   */
   posePads(bat, f) {
-    const sh = bat.rig?.shin;
-    if (!sh) return false;
-    for (let k = 0; k < 2; k++) {
-      const s = k ? 'R' : 'L', S = sh[s], P = f.pads[s];
-      P.c[0] = S.p[0]; P.c[1] = S.p[1]; P.c[2] = S.p[2]; P.q[0] = S.q[0]; P.q[1] = S.q[1]; P.q[2] = S.q[2]; P.q[3] = S.q[3];
-    }
+    const legs = bat.rig?.shin && WORN_RIG[bat.shot?.body]?.legs;
+    if (!legs) return false;
+    wornShin(legs, bat.rig, 'L', f.pads.L, bat.shot.scale);
+    wornShin(legs, bat.rig, 'R', f.pads.R, bat.shot.scale);
     return true;
   }
 
@@ -336,7 +340,7 @@ export class BatContact {
     for (let k = 0; k < 2; k++) {
       const side = k ? 'R' : 'L', box = this.pads[side], P = f.pads[side], A = box.a;
       // into the shin's frame (its turn undone), then the pad's own axes
-      L[0] = lx - P.c[0]; L[1] = ly - P.c[1]; L[2] = lz - P.c[2];
+      L[0] = lx - P.p[0]; L[1] = ly - P.p[1]; L[2] = lz - P.p[2];
       Q[0] = -P.q[0]; Q[1] = -P.q[1]; Q[2] = -P.q[2]; Q[3] = P.q[3];
       qrot(V, Q, L);
       V[0] -= box.o[0]; V[1] -= box.o[1]; V[2] -= box.o[2];
@@ -362,7 +366,7 @@ export class BatContact {
     for (let k = 0; k < 2; k++) {
       const side = k ? 'R' : 'L', box = this.pads[side], A = a.pads[side], B = b.pads[side];
       const ca = qrot(this._pc, A.q, box.c), cb = qrot(this._pa, B.q, box.c);
-      const dc = Math.hypot(cb[0] + B.c[0] - ca[0] - A.c[0], cb[1] + B.c[1] - ca[1] - A.c[1], cb[2] + B.c[2] - ca[2] - A.c[2]);
+      const dc = Math.hypot(cb[0] + B.p[0] - ca[0] - A.p[0], cb[1] + B.p[1] - ca[1] - A.p[1], cb[2] + B.p[2] - ca[2] - A.p[2]);
       const dq = Math.min(1, Math.abs(A.q[0] * B.q[0] + A.q[1] * B.q[1] + A.q[2] * B.q[2] + A.q[3] * B.q[3])), ang = 2 * Math.acos(dq);
       m = Math.max(m, s * (dc + 2 * Math.sin(ang / 2) * box.diag));
     }

@@ -1,10 +1,12 @@
 // Developer-only BatContact overlay (?debug=batcontact, which also turns shadow mode on; F9 hides it): the bat's
 // collision shape where the physics has it (BatSweep at the sim's time, drawn over the rendered bat), the worn pads'
-// collision shapes on BatSweep's shins, the ball's collision sphere, and the last prediction's contact point and normal, with a panel of the
+// collision shapes on the worn shins solved from BatSweep's legs (WornLegs.js), the ball's collision sphere, and the last prediction's contact point and normal, with a panel of the
 // prediction and the shadow agreement so far. It reads the view and the sim and changes neither.
 import * as THREE from 'three';
 import { BatShape, padBoxes, BALL_RADIUS } from '../game/BatContact.js';
 import { BatSweep, newBatFrame } from '../game/BatSweep.js';
+import { wornShin } from '../game/WornLegs.js';
+import { WORN_RIG } from './Rig.js';
 
 export function batContactDebugEnabled(search = location.search) {
   try { return new URLSearchParams(search).get('debug') === 'batcontact'; } catch { return false; }
@@ -86,6 +88,7 @@ export class BatContactDebug {
     this.sweep = new BatSweep();
     this.f = newBatFrame();
     this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._v = new THREE.Vector3(); this._s = new THREE.Vector3();
+    this._shin = { p: [0, 0, 0], q: [0, 0, 0, 1] };
     this.panel = document.createElement('div');
     this.panel.className = 'physics-debug';
     this.panel.style.cssText = 'top:auto;bottom:8px;left:8px;right:auto;max-width:420px';
@@ -113,12 +116,13 @@ export class BatContactDebug {
         this.bat.matrix.copy(M); this.bat.matrixWorldNeedsUpdate = true;
         const shape = S.pending?.shape || S.last?.shape || 'model';
         this.hulls.model.visible = shape === 'model'; this.hulls.builtin.visible = shape === 'builtin';
-        // the pads on BatSweep's shins (the pad's own axes and origin on the shin, the shin's turn, the player's)
-        const rig = this.sweep.rig, c = Math.cos(spec.yaw), sn = Math.sin(spec.yaw);
+        // the pads on the worn shins (the pad's own axes and origin on the shin, the shin's turn, the player's)
+        const rig = this.sweep.rig, c = Math.cos(spec.yaw), sn = Math.sin(spec.yaw), legs = WORN_RIG[spec.body]?.legs;
         for (const side of ['L', 'R']) {
-          const e = this.pads[side], box = this.boxes[side], sh = rig.shin[side];
-          e.visible = !!spec.body;
-          if (!spec.body) continue;
+          const e = this.pads[side], box = this.boxes[side];
+          e.visible = !!legs;
+          if (!legs) continue;
+          const sh = wornShin(legs, rig, side, this._shin, s);
           const q = this._q.set(sh.q[0], sh.q[1], sh.q[2], sh.q[3]);
           const ax = [0, 1, 2].map(i => new THREE.Vector3().fromArray(box.a[i]).applyQuaternion(q));
           const ctr = new THREE.Vector3().fromArray(box.o).applyQuaternion(q).add(this._v.fromArray(sh.p));
