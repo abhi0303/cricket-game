@@ -91,3 +91,108 @@ rounded to 6 decimal places. A change in any outcome, or in the order the RNG is
 - how long each run took.
 
 Node v24.19.0, macOS (Apple silicon). The full run takes about 32 s.
+
+## P1: the headless bat model
+
+P1 moved the bat's data and the aim maths out of the view so the sim can use them without three.js. It added no
+gameplay. Nothing in the game calls `BatSweep` yet, and legacy batting is still the only path.
+
+| Module | What it holds |
+|---|---|
+| `src/scene/Rig.js` | The skeleton data (bones, offsets, limb lengths), the height scale per player, and the worn body's measured bone offsets (`WORN_RIG`, checked against the model file's SHA-256) |
+| `src/game/BatGeometry.js` | The bat's length, middle and grips, the built-in blade's sections, and the bat model's measured cross-section profile (29 stations) |
+| `src/game/SwingAim.js` | `aimBat`, which steers a sampled pose onto the ball. It was moved verbatim from `PlayerModel` |
+| `src/game/BatSweep.js` | The bat at any moment of a shot: the clip time as `MatchView` plays it, the aim, the hips, legs (leg IK, grounding) and shoulders, then `fitBat` and `placeBat`, in the delivery frame |
+
+The P0 fingerprints above are unchanged after P1 (`node scripts/battingBaseline.mjs --check`).
+
+### Checks
+
+`npm test` runs these without a browser:
+- `tests/swingAim.test.js`: SwingAim against a verbatim copy of the old `PlayerModel.aimBat`, over more than 5000 whole poses.
+- `tests/batGeometry.test.js`: the bat model's bounds, and every vertex inside the profile.
+- `tests/batSweep.test.js`: BatSweep against 300 bats captured from the running game (`tests/fixtures/rendered-bat.json`,
+  both bodies), plus the rig, reach, clip-time and frame invariants.
+
+The browser checks are in `scripts/verify/`. Serve the game first (`npm start`) and set `BASE`; `cdp.mjs` drives
+headless Chrome.
+
+| Script | What it does |
+|---|---|
+| `comparePoses.mjs` | The build before a change and the working tree, compared bit for bit (`OLD=` and `NEW=` base URLs) |
+| `batSweepGrid.mjs` | BatSweep against the rendered bat in the character showcase. It also re-measures `WORN_RIG` |
+| `batSweepLive.mjs` | BatSweep against the rendered bat in a live match, every frame (`[balls] [fps] [out.json]`) |
+| `captureRenderedBat.mjs` | Regenerates the test fixture |
+| `perfBatting.mjs` | `PlayerModel.apply` and `aimStrikerShot` cost in a live match |
+| `benchBatSweep.mjs` | BatSweep cost per call in Node (`node --expose-gc`) |
+
+### Results at P1 (Node v24.19.0, Chrome headless, macOS, Apple silicon)
+
+**Old against new (`comparePoses.mjs`, P0 commit 4030846 against P1).** 252 of 252 comparisons were bit-identical,
+covering 49,876,714 float64 values. They covered:
+- every clip through `apply` (worn and built-in bodies, 3 builds and guards, 4 aims);
+- each stroke through `play` (cross-fade, crease shuffle, gaze, the eased guard);
+- the bat geometry and player scales;
+- 26 balls of a seeded live match (every frame of the striker, the ball, sim time and the shot result).
+
+**BatSweep against the rendered bat, showcase grid.** Step 0.005 s, 7 aims, scales 0.95 / 1.0 / 1.049, guards
+−0.4 / 0 / +0.3 m, 1,124,496 samples per body.
+- With the game's bat guards off: 0.0000 µm and at most 2e-13° for both bodies, at every clip time.
+- With the guards on: still exact within ±0.012 s of contact. The built-in body is exact everywhere, because the guards
+  only act on the worn model.
+
+**BatSweep against the rendered bat, live match.** 13 shot inputs × guards 0 / −0.3 / +0.25 m.
+
+| Frame rate | Clip-time error | Guards-off residual after the cross-fade | With the guards on, within ±0.012 s of contact |
+|---|---|---|---|
+| 30 fps (26 balls, 1724 frames) | 0 | 0 mm, 0° | 0 mm |
+| 60 fps (39 balls, 5368 frames) | 0 | 0 mm, 0° | 0 mm |
+| 144 fps (26 balls, 7503 frames) | 0 | 0 mm, 0° | 0 mm |
+
+With the guards on, the residual within ±0.03 s of contact reached 342–659 mm and 25–54° across the three runs.
+
+**Performance.**
+- `apply` costs 1.31–1.36 ms per frame on P1 against 1.32–1.38 ms before (4 runs each, 1500 frames, about 15 models).
+- BatSweep costs 2.5–2.8 µs per `at()` in Node and about 3.5 µs in the page, and allocates about 70 bytes per call.
+
+### What BatSweep does not model
+
+The rendered bat can differ from BatSweep in these cases.
+
+1. **The guards that turn the bat out of the worn body and pads** (`keepBatOffBody`, `keepBatOffPads`, `smoothGuard`).
+   Their weight is 0 within ±0.012 s (body) and ±0.05 s (pads) of contact in clip time. Outside that they move the bat
+   by up to 954 mm and 75° in the grid (the hook and pull within ±0.1 s), mostly in the pull, hook and sweep. They depend on the worn model's skinned pads,
+   its drawn arms and frame-time easing.
+2. **The cross-fade into the shot clip.** It ends by clip time 0.08–0.10, or about 0.15 for the leave.
+3. **The crease shuffle's foot offsets**, unless they are passed in (`shot.feet`).
+
+### Measured for P2
+
+**How close the game's aim gets.** `aimShot` makes 3 passes, which BatSweep's `solveAim` reproduces. The test ball
+sits 102 mm off the clip's own line. The middle of the bat ends this far from it at contact; the speed is the middle
+of the bat at contact, at clip rate 1.
+
+| Clip | Distance left | Bat speed |
+|---|---|---|
+| defend | 29.1 mm | 0.3 m/s |
+| defendBack | 0 | 0.4 m/s |
+| straightDrive | 12.2 mm | 7.1 m/s |
+| coverDrive | 15.1 mm | 6.1 m/s |
+| flick | 12.2 mm | 7.5 m/s |
+| punch | 0 | 3.7 m/s |
+| cut | 0 | 6.0 m/s |
+| pull | 0 | 8.6 m/s |
+| hook | 0 | 8.1 m/s |
+| lofted | 13.5 mm | 7.9 m/s |
+| sweep | 4.6 mm | 4.8 m/s |
+| stepOut | 13.5 mm | 7.9 m/s |
+
+The front-foot drives keep 5–15 mm because the reach clamp pulls the handle back on each pass. Speed scales with
+the clip rate. A drive's follow-through peaks near 50 m/s at rate 1.3.
+
+**The two bats.**
+- The bat model's face is behind the handle's axis: 3.8 mm at the shoulder of the blade and 10.8 mm at the middle.
+  Its back reaches 74 mm behind the axis, and its handle leans back about 4.7°.
+- The built-in blade's face is 12 mm in front of the axis.
+- `aimShot` puts the ball's centre 50 mm in front of the axis at contact. With the 36 mm ball radius, the ball's
+  surface is 2 mm off the built-in face at the middle of the bat, but 24.8 mm off the model's face.

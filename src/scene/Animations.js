@@ -3,6 +3,7 @@
 // bat keyframe (handle H, toe T, face direction F in the character's local space) and IK hand targets.
 // Character local space: +z = facing direction, +x = character's left, y up.
 // For a right-handed batter facing the off side, +x points at the bowler.
+import { BAT_LEN, SWEET } from '../game/BatGeometry.js';
 
 // Pose channels. 'torso' is shared by the spine and chest bones, 'head' by the neck and head.
 const JOINTS = ['hips', 'torso', 'head', 'armL', 'foreL', 'armR', 'foreR', 'thighL', 'shinL', 'thighR', 'shinR', 'handL', 'handR', 'footL', 'footR'];
@@ -274,7 +275,8 @@ function walkPose(t, p, period = 1.0) {
 const DEG = Math.PI / 180;
 const FT = (x, z, yaw = 0, heel = 0, lift = 0) => (lift ? [x, z, yaw, heel, lift] : [x, z, yaw, heel]);
 const nrm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
-export const BAT_LEN = 0.85, SWEET = 0.62;
+// the bat's length and middle (BatGeometry.js, shared with the headless bat model)
+export { BAT_LEN, SWEET };
 function BAT(H, axis, F) {
   const a = nrm(axis);
   return { H, T: [H[0] - a[0] * BAT_LEN, H[1] - a[1] * BAT_LEN, H[2] - a[2] * BAT_LEN], F: F || [a[1], -a[0], 0.12] };

@@ -3,25 +3,12 @@
 // every vertex is weighted to one or two bones so joints bend smoothly.
 // All parts are built in the rig's rest pose (standing, arms and legs straight down, facing +z).
 import * as THREE from 'three';
+import { BONES, PARENT, LIMB, HIP_HEIGHT, OFFSET, REST } from './Rig.js';
+import { BLADE, BUILTIN_BLADE } from '../game/BatGeometry.js';
 
 // ------------------------------------------------------------------ rig
-export const BONES = ['hips', 'spine', 'chest', 'neck', 'head', 'armL', 'foreL', 'handL', 'armR', 'foreR', 'handR', 'thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR'];
-export const PARENT = { hips: null, spine: 'hips', chest: 'spine', neck: 'chest', head: 'neck', armL: 'chest', foreL: 'armL', handL: 'foreL', armR: 'chest', foreR: 'armR', handR: 'foreR', thighL: 'hips', shinL: 'thighL', footL: 'shinL', thighR: 'hips', shinR: 'thighR', footR: 'shinR' };
-export const LIMB = { upper: 0.32, fore: 0.275, hand: 0.17, thigh: 0.44, shin: 0.41, ankle: 0.075 };
-export const HIP_HEIGHT = 0.98;
-export const OFFSET = {
-  hips: [0, HIP_HEIGHT, 0], spine: [0, 0.10, 0], chest: [0, 0.20, 0], neck: [0, 0.26, 0], head: [0, 0.08, 0],
-  armL: [0.178, 0.215, 0], foreL: [0, -LIMB.upper, 0], handL: [0, -LIMB.fore, 0],
-  armR: [-0.178, 0.215, 0], foreR: [0, -LIMB.upper, 0], handR: [0, -LIMB.fore, 0],
-  thighL: [0.093, -0.055, 0], shinL: [0, -LIMB.thigh, 0], footL: [0, -LIMB.shin, 0],
-  thighR: [-0.093, -0.055, 0], shinR: [0, -LIMB.thigh, 0], footR: [0, -LIMB.shin, 0],
-};
-/** Rest-pose world (root-local) position of each bone. */
-export const REST = {};
-for (const b of BONES) {
-  const o = OFFSET[b], p = PARENT[b] ? REST[PARENT[b]] : [0, 0, 0];
-  REST[b] = [p[0] + o[0], p[1] + o[1], p[2] + o[2]];
-}
+// The rig itself is plain data in Rig.js (the sim poses it headlessly); re-exported here for the meshes.
+export { BONES, PARENT, LIMB, HIP_HEIGHT, OFFSET, REST };
 const BI = Object.fromEntries(BONES.map((b, i) => [b, i]));
 
 // ------------------------------------------------------------------ shape primitives
@@ -667,7 +654,8 @@ export function buildBat(grip = '#1f2126', quality = 'high') {
 // The handle (rubber grip, cane splice) uses the shared character material; the blade is UV-mapped so it
 // can carry a painted willow texture with the maker's stickers (see BatLook.js).
 // Bat space: y along the bat (top of the handle at 0, toe at -0.85), x across the face, +z the hitting face.
-export const BLADE = { top: -0.29, toe: -0.85 };
+// The dimensions are in BatGeometry.js (shared with the headless bat model).
+export { BLADE };
 
 export function buildBatHandle(grip = '#1f2126', quality = 'high') {
   const b = new StaticBuilder();
@@ -684,10 +672,7 @@ export function buildBatHandle(grip = '#1f2126', quality = 'high') {
 
 /** The willow blade with UVs: u runs once round the cross-section (back half 0..0.5, face 0.5..1), v from shoulder to toe. */
 export function buildBatBlade(quality = 'high') {
-  const blade = (y, half, spine, edgeT) => ({ y, rx: half, spine, edgeT });
-  const secs = [blade(-0.29, 0.03, 0.03, 0.018), blade(-0.32, 0.052, 0.034, 0.02), blade(-0.42, 0.054, 0.04, 0.02), blade(-0.5, 0.054, 0.05, 0.021),
-    blade(-0.58, 0.054, 0.058, 0.022), blade(-0.66, 0.054, 0.059, 0.023), blade(-0.72, 0.054, 0.055, 0.024), blade(-0.78, 0.054, 0.049, 0.024),
-    blade(-0.82, 0.053, 0.042, 0.024), blade(-0.845, 0.049, 0.034, 0.022), blade(-0.85, 0.044, 0.03, 0.02)];
+  const secs = BUILTIN_BLADE.sections.map(([y, half, spine, edgeT]) => ({ y, rx: half, spine, edgeT }));
   const segs = quality === 'low' ? 16 : 32;
   const pos = [], uv = [], idx = [];
   const ring = segs + 1;   // the first vertex is repeated at the end so the texture wraps cleanly
@@ -699,7 +684,7 @@ export function buildBatBlade(quality = 'high') {
       const x = sgnPow(c, 0.5) * s.rx;
       const t = 1 - (x / s.rx) ** 2;
       const face = sn >= 0;
-      const z = face ? sgnPow(sn, 0.35) * 0.012 : -(s.edgeT * 0.5 + (s.spine - s.edgeT * 0.5) * t) * sgnPow(-sn, 0.6);
+      const z = face ? sgnPow(sn, 0.35) * BUILTIN_BLADE.face : -(s.edgeT * 0.5 + (s.spine - s.edgeT * 0.5) * t) * sgnPow(-sn, 0.6);
       const u = i <= segs / 2 ? 0.25 * (1 + x / s.rx) : 0.5 + 0.25 * (1 - x / s.rx);
       pos.push(x, s.y, z);
       uv.push(Math.min(1, Math.max(0, u)), v);

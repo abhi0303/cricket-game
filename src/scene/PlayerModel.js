@@ -13,30 +13,14 @@ import { loadGear } from './GearModels.js';
 import { bladeMaterial, batBrandFor, setBatEnvironment } from './BatLook.js';
 import { GazeSpring, lookAngles, headTarget, unwrapYaw, limitTurn, HEAD_LIMITS } from './Gaze.js';
 import { ellipseDepth, clearTurn } from './BatGuard.js';
+import { smooth, clamp01, aimBat } from '../game/SwingAim.js';
+import { hashStr, heightScaleFor } from './Rig.js';
 
 const DEG = Math.PI / 180;
 // Side-steps when the striker shuffles across the crease: step time (s), foot lift (m), how far a foot may trail
 // the moving body before it steps, the gap left when settling (behind / past the body), the longest step, how
 // far ahead a step lands (m), and how far through its step one foot is before the other may lift.
 const STEP = { dur: 0.16, lift: 0.07, trail: 0.08, settle: 0.02, over: 0.16, maxLen: 0.42, ahead: 0.16, gate: 0.65 };
-const smooth = u => u * u * (3 - 2 * u);
-const clamp01 = u => Math.min(1, Math.max(0, u));
-/** 0 before a, up to 1 by b, 1 until c, back down to 0 by d (smoothly). */
-const window01 = (t, [a, b, c, d]) => smooth(clamp01((t - a) / (b - a))) * (1 - smooth(clamp01((t - c) / (d - c))));
-// A block on a ball that is getting up (k 0..1 of DEFENCE_AIM.high): the bat lays back about the point that meets the
-// ball (handle towards the bowler, face angled down) and meets it further up the blade, so the hands stay about face
-// high instead of going up over the head.
-function layBack(bat, k, { tilt, up }) {
-  const { H, T, F } = bat;
-  const L = Math.hypot(H[0] - T[0], H[1] - T[1], H[2] - T[2]) || 1;
-  const u = [(H[0] - T[0]) / L, (H[1] - T[1]) / L, (H[2] - T[2]) / L];
-  const P = [H[0] - u[0] * SWEET, H[1] - u[1] * SWEET, H[2] - u[2] * SWEET];
-  const a = k * tilt * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
-  const rot = v => [v[0] * c + v[1] * s, v[1] * c - v[0] * s, v[2]];   // about the root's z axis: handle end towards +x
-  for (const Q of [H, T]) { const r = rot([Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]]); for (let i = 0; i < 3; i++) Q[i] = P[i] + r[i]; }
-  const f = rot(F), u2 = rot(u), sh = k * up;
-  for (let i = 0; i < 3; i++) { F[i] = f[i]; H[i] -= u2[i] * sh; T[i] -= u2[i] * sh; }
-}
 const SKINS = ['#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#ffdbac', '#a8714a', '#d9a066', '#6b4127'];
 const HAIR = ['#17110d', '#2b1d14', '#3d2a1a', '#5a3b22', '#8a6238', '#121212', '#6e6e6e'];
 const STYLES = ['short', 'short', 'buzz', 'curly', 'long', 'short', 'bald', 'buzz'];
@@ -91,7 +75,7 @@ function contactShadow() {
 const cache = new Map();
 const cached = (key, make) => { if (!cache.has(key)) cache.set(key, make()); return cache.get(key); };
 
-export function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return Math.abs(h); }
+export { hashStr };
 
 const ballGeo = new THREE.SphereGeometry(0.05, 20, 14);
 // Test whites: cream shirt and trousers, with the team colour kept for the trim, cap and helmet.
@@ -154,7 +138,7 @@ export class PlayerModel {
     this.blob.position.y = 0.012;
     this.root.add(this.blob);
     // individual build: a little variation in height
-    this.heightScale = umpire ? 1 : 0.95 + ((seed >> 5) % 100) / 100 * 0.1;
+    this.heightScale = heightScaleFor(seed, umpire);
     this.root.scale.setScalar(this.heightScale);
 
     // --- headgear
@@ -573,68 +557,8 @@ export class PlayerModel {
     return out;
   }
 
-  aimBat(p, t, name = this.batAim.clip) {
-    const a = this.batAim;
-    if (!p.bat) return;
-    // A swing is steered only around contact (a Gaussian in clip time); a defensive block stays where it met the
-    // ball, from the downswing until the batter recovers (DEFENCE_AIM), with the body and feet on the ball's line.
-    // The beaten clip after a stroke keeps the stroke's feet and body (ATTACK_AIM) but not its bat.
-    const def = DEFENCE_AIM[a.clip], atk = ATTACK_AIM[name];
-    const after = name !== a.clip;
-    const g = after ? 0 : def ? window01(t, def.hold) : Math.exp(-0.5 * ((t - a.t) / a.sigma) ** 2);
-    if (def && a.high) {
-      const k = a.high * g;
-      layBack(p.bat, k, def.high);
-      // the bottom elbow goes out to the off side (from early in the downswing, ahead of the hands going up), so the
-      // forearm stays off the handle as the bat comes down and up to the ball
-      const e = a.high * window01(t, [0.02, 0.1, def.hold[2], def.hold[3]]);
-      if (p.poleR) p.poleR = [p.poleR[0] * (1 - e), p.poleR[1] * (1 - e) - 0.2 * e, p.poleR[2] * (1 - e) + e];
-    }
-    let dx = a.d[0] * g, dy = a.d[1] * g, dz = a.d[2] * g;
-    if (a.miss && t > a.missT && !after) {
-      const k = Math.min(1, (t - a.missT) / 0.05) * Math.exp(-0.5 * ((t - a.t) / (a.sigma * 1.6)) ** 2);
-      dx += a.miss[0] * k; dy += a.miss[1] * k; dz += a.miss[2] * k;
-    }
-    for (const k of ['H', 'T']) { p.bat[k][0] += dx; p.bat[k][1] += dy; p.bat[k][2] += dz; }
-    // the body goes with the hands: weight forward/back, bend over a low ball, stand taller for a high one,
-    // and stretch further towards a ball well wide of the shot's line
-    const wide = Math.max(0, Math.abs(dz) - 0.35) * Math.sign(dz);
-    if (def) {
-      const lim = v => Math.max(-def.max, Math.min(def.max, v));
-      p.root[0] += dx * def.body[0]; p.root[1] += Math.max(-0.07, Math.min(0.03, dy * 0.45)); p.root[2] += lim(dz * def.body[1]);
-      // the feet step to the line as they move and back again as they recover; a foot whose pad would be in the
-      // bat's way goes a little further out of it (footFix, worked out once in aimShot)
-      if (p.legIK > 0.001) {
-        for (const [side, f] of Object.entries(def.feet)) {
-          const ft = p['ft' + side];
-          if (!ft) continue;
-          const w = window01(t, [...f.in, ...f.out]);
-          const fix = side === def.dodge && a.footFix ? a.footFix : [0, 0];
-          ft[0] += (lim(a.d[0] * f.x) + fix[0]) * w;
-          ft[1] += (lim(a.d[2] * f.z) + fix[1]) * w;
-          if (a.high) ft[3] = Math.max(ft[3], a.high * def.high.toes * w);   // up on the toes to a rising ball
-        }
-      }
-    } else if (atk?.window) {
-      // a stroke: the stepping foot goes to the ball's line while it is in the air (and back with its recovery step),
-      // and the body goes with it and stays over it through the follow-through, so nothing slides on the grass
-      const lim = v => Math.max(-atk.max, Math.min(atk.max, v));
-      const wb = window01(t, atk.window), wd = a.d[2], wideD = Math.max(0, Math.abs(wd) - 0.35) * Math.sign(wd);
-      p.root[0] += a.d[0] * atk.body[0] * wb; p.root[1] += Math.min(0.03, dy * 0.45); p.root[2] += (wd * atk.body[1] + wideD * 0.5) * wb;
-      if (p.legIK > 0.001) {
-        for (const [side, f] of Object.entries(atk.feet)) {
-          const ft = p['ft' + side];
-          if (!ft) continue;
-          const w = window01(t, [...f.in, ...f.out]);
-          ft[0] += lim(a.d[0] * f.x) * w;
-          ft[1] += lim(a.d[2] * f.z) * w;
-        }
-      }
-    } else {
-      p.root[0] += dx * 0.35; p.root[1] += Math.min(0.03, dy * 0.45); p.root[2] += dz * 0.3 + wide * 0.5;
-    }
-    p.torso[0] -= dy * 28;
-  }
+  /** Steer a sampled pose with the bat aim (SwingAim.aimBat: the same maths the sim's headless bat model uses). */
+  aimBat(p, t, name = this.batAim.clip) { aimBat(this.batAim, p, t, name); }
 
   /** Snap directly to a pose (used by replays). */
   applyPose(p) { copyPose(this.pose, p); this.apply(p); }
