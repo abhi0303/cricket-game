@@ -129,6 +129,13 @@ app.debugPhysics = !!physicsDebug;
 let fpsAvg = 60;
 
 const debugQ = new URLSearchParams(location.search);
+// Developer-only BatContact overlay (?debug=batcontact, which also turns its shadow mode on; F9 hides it)
+let batContactDebug = null;
+if (debugQ.get('debug') === 'batcontact') {
+  const { BatContactDebug } = await import('./scene/BatContactDebug.js');
+  await view.contactReady;
+  batContactDebug = new BatContactDebug(stadium, view);
+}
 let showcase = null;
 if (debugQ.get('debug') === 'characters') {
   const { startShowcase } = await import('./scene/CharacterShowcase.js');
@@ -163,6 +170,7 @@ function frame(now) {
   cameras.update(dt, ctx || {});
   stadium.fitShadows(camera, cameras.target);
   if (physicsDebug) { fpsAvg += (1 / Math.max(1e-3, dt) - fpsAvg) * 0.1; physicsDebug.update(app.match?.sim || app.demo.sim, fpsAvg); }
+  batContactDebug?.update(app.match?.sim || null);
   renderer.render(stadium.scene, camera);
 }
 requestAnimationFrame(frame);
@@ -176,6 +184,7 @@ if ('serviceWorker' in navigator && (!/^(localhost|127\.)/.test(location.hostnam
 // Debug / automated-test hooks (harmless in normal play).
 window.__game = {
   app, stadium, cameras, view, renderer, input, keyboard, touch, syncTouch, governor, camera, fitView,
+  get batContactDebug() { return batContactDebug; },
   /** Advance the game by `sec` seconds of simulated frames without rendering. */
   step(sec = 1) {
     for (let i = 0; i < Math.round(sec * 60); i++) { input.update(); const c = app.update(1 / 60); stadium.update(1 / 60, i / 60); cameras.update(1 / 60, c || {}); stadium.fitShadows(camera, cameras.target); }

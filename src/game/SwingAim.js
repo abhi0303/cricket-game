@@ -5,7 +5,22 @@
 // (root space, m) so the clip's sweet spot at contact meets the ball; it is faded in and out around contact and the
 // body and feet go with it. miss pulls the bat off the line once the ball has beaten it.
 import { SWEET } from './BatGeometry.js';
-import { DEFENCE_AIM, ATTACK_AIM } from '../scene/Animations.js';
+import { DEFENCE_AIM, ATTACK_AIM, CONTACT_T } from '../scene/Animations.js';
+
+/** The stroke clip played for each shot (MatchView, on the sim's shotStart). */
+export const SHOT_CLIP = {
+  defend: 'shot_defend', straightDrive: 'shot_straightDrive', coverDrive: 'shot_coverDrive', flick: 'shot_flick',
+  punch: 'shot_punch', cut: 'shot_cut', pull: 'shot_pull', hook: 'shot_hook', lofted: 'shot_lofted', sweep: 'shot_sweep', leave: 'shot_leave',
+};
+/** The clip for a shot: a back-foot block is its own clip, and a lofted shot off a charge down the pitch carries it. */
+export function shotClipFor(shotId, foot, stepOut) {
+  let clip = SHOT_CLIP[shotId] || 'shot_defend';
+  if (shotId === 'defend' && foot === 'back') clip = 'shot_defendBack';
+  if (stepOut && clip === 'shot_lofted') clip = 'shot_stepOut';   // the charge down the pitch, in the clip
+  return clip;
+}
+/** The clip's rate for a shot played at sim time t: the bat reaches CONTACT_T as the sim has it meet the ball (tContact). */
+export function shotRate(shotId, t, tContact) { return shotId === 'leave' ? 1.6 : CONTACT_T / Math.max(0.03, tContact - t); }
 
 export const smooth = u => u * u * (3 - 2 * u);
 export const clamp01 = u => Math.min(1, Math.max(0, u));

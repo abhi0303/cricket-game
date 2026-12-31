@@ -23,13 +23,27 @@ for (const body of ['fielder', null]) {
   const ball = [nat.sweet[0] + 0.05, nat.sweet[1] - 0.04, nat.sweet[2] + 0.08];
   bench(`${name}: solveAim(clip, ball)`, 5000, () => s.solveAim('shot_coverDrive', ball));
 }
-// garbage per call: the heap's growth over a short run (no collection in between), after a full collection
+// garbage per call: the heap's growth over a run with no collection in it (a PerformanceObserver watches; fewer calls
+// till one fits). Before P2 this assumed there was none in 2000 calls, and so under-reported it (73 bytes).
 const s = new BatSweep({ clip: 'shot_coverDrive', t0: 0, rate: 1.2, aim, ...place, missed: false });
 const f = newBatFrame();
 for (let i = 0; i < 5000; i++) s.at((i % 200) * 0.003, f);
 if (globalThis.gc) {
-  globalThis.gc();
-  const h0 = process.memoryUsage().heapUsed;
-  for (let i = 0; i < 2000; i++) s.at((i % 200) * 0.003, f);
-  console.log(`at(t): ${((process.memoryUsage().heapUsed - h0) / 2000).toFixed(0)} bytes allocated per call`);
+  const { PerformanceObserver } = await import('node:perf_hooks');
+  let gcs = 0;
+  new PerformanceObserver(l => { gcs += l.getEntries().length; }).observe({ entryTypes: ['gc'] });
+  const settle = () => new Promise(r => setTimeout(r, 30));
+  let bytes = null, calls = 0;
+  for (const n of [2000, 500, 100, 20]) {
+    for (let tries = 0; tries < 3 && bytes == null; tries++) {
+      globalThis.gc(); await settle();
+      const g0 = gcs, h0 = process.memoryUsage().heapUsed;
+      for (let i = 0; i < n; i++) s.at((i % 200) * 0.003, f);
+      const h1 = process.memoryUsage().heapUsed;
+      await settle();
+      if (gcs === g0) { bytes = (h1 - h0) / n; calls = n; }
+    }
+    if (bytes != null) break;
+  }
+  console.log(bytes == null ? 'at(t): a collection fell in every run' : `at(t): ${bytes.toFixed(0)} bytes allocated per call (${calls} calls, no collection between), nearly all in the clip sampler (Animations.js) the drawn game also uses`);
 } else console.log('run with node --expose-gc for the bytes allocated per call');

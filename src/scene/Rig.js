@@ -49,6 +49,18 @@ export const WORN_RIG = {
       armL: [0.166316331594, 0.160784385411, -0.0170209056863],
       armR: [-0.166316977709, 0.160784879542, -0.0170209009498],
     },
+    // its leg pads (RiggedBody.addPads): each pad's matrix (column-major 4x4, pad model space to our shin bone's
+    // frame) with the batting stance applied, and the pad model's box. The worn legs are solved to our feet their
+    // own way, so through a swing the drawn pad drifts from this by up to about 15 mm and a few degrees
+    // (scripts/verify/guardStudy.mjs); measured by scripts/verify/capturePads.mjs.
+    pads: {
+      file: 'assets/models/gear/pad.glb',
+      sha256: '9975bf49b74ee7bac5f90d542f082113a981be12871b251b705b4091b609d9a9',
+      L: [0.502367157281, -0.0000150098601274, 0.0102423013171, 0, 0.000119204017238, 0.717865556293, -0.00476771402526, 0, -0.0128736621128, 0.0042352108005, 0.631475926653, 0, -0.000469460156393, -0.46368844889, 0.0227811795097, 1],
+      R: [0.502393112337, 0.0000200323423586, -0.0089334672706, 0, -0.000276771313443, 0.717732663747, -0.0139455635631, 0, 0.0112267539063, 0.0122968992404, 0.631415986003, 0, 0.000420642933854, -0.463392413043, 0.0234673092217, 1],
+      box: { min: [-0.198169618845, 0, -0.0714497119188], max: [0.197006046772, 0.999712049961, 0.12918831408] },
+      mirror: 'R',   // the right pad is the model mirrored in its own x (RiggedBody: GearModels.mirrored)
+    },
   },
 };
 

@@ -100,6 +100,7 @@ export class BatRig {
     this.shoulder = { L: v3(), R: v3() };
     this.ankle = { L: v3(), R: v3() };
     this.hipShift = 0;   // how far groundFeet moved the hips (m, + up)
+    this.shin = { L: { p: v3(), q: q4() }, R: { p: v3(), q: q4() } };   // the shin bones (knee, rotation), root space
     this._t = Array.from({ length: 12 }, v3);
     this._q = Array.from({ length: 6 }, q4);
   }
@@ -125,6 +126,12 @@ export class BatRig {
       a[0] += th[0]; a[1] += th[1]; a[2] += th[2];
       rotate(a, this.hipsQ, a);
       set3(this.ankle[s], this.hipsP[0] + a[0], this.hipsP[1] + a[1], this.hipsP[2] + a[2]);
+      // the shin bone: at the knee (hips + Rh (thigh offset + Rt shin offset)), turned hips * thigh * shin
+      const S = this.shin[s], k = rotate(S.p, qt, sh);
+      k[0] += th[0]; k[1] += th[1]; k[2] += th[2];
+      rotate(k, this.hipsQ, k);
+      k[0] += this.hipsP[0]; k[1] += this.hipsP[1]; k[2] += this.hipsP[2];
+      qmul(S.q, qmul(S.q, this.hipsQ, qt), qs);
     }
     // groundFeet: small proportion errors are corrected so the soles stay on the grass (real jumps are kept)
     let minY = Infinity;
@@ -136,6 +143,7 @@ export class BatRig {
     this.hipShift = minY < 0.12 ? -minY : 0;
     this.hipsP[1] += this.hipShift;
     this.ankle.L[1] += this.hipShift; this.ankle.R[1] += this.hipShift;
+    this.shin.L.p[1] += this.hipShift; this.shin.R.p[1] += this.hipShift;
     // the shoulders: hips -> spine -> chest -> arm
     for (let i = 0; i < 2; i++) {
       const K = SIDES[i];
@@ -237,6 +245,33 @@ export function rootToFrame(f, place) {
   return f;
 }
 
+// ------------------------------------------------------------------ how far the bat reaches
+const CLIP_REACH = new Map();   // "body|clip" -> m
+const REACH_DT = 0.004;
+/**
+ * The farthest either end of the bat gets from the hips' rest point (0, HIP_HEIGHT, 0) through clip `name`, unaimed,
+ * in root space (m): sampled every 4 ms of clip time, plus half the most an end moves between samples. Worked out
+ * once per clip and body. body: as BatSweep's shot.body ('fielder', or null for the built-in body).
+ */
+export function clipReach(name, body = 'fielder') {
+  const key = (body || '-') + '|' + name;
+  let r = CLIP_REACH.get(key);
+  if (r !== undefined) return r;
+  const s = new BatSweep({ clip: name, t0: 0, rate: 1, aim: null, x: 0, z: 0, yaw: 0, scale: 1, missed: false, body });
+  const a = newBatFrame(), b = newBatFrame(), dur = getClip(name).dur;
+  let far = 0, step = 0, prev = null;
+  for (let i = 0; i * REACH_DT <= dur + 1e-9; i++) {
+    const f = s.batAt(name, i * REACH_DT, i % 2 ? a : b, null, null);
+    if (!f) { prev = null; continue; }
+    far = Math.max(far, Math.hypot(f.H[0], f.H[1] - HIP_HEIGHT, f.H[2]), Math.hypot(f.T[0], f.T[1] - HIP_HEIGHT, f.T[2]));
+    if (prev) step = Math.max(step, Math.hypot(f.H[0] - prev.H[0], f.H[1] - prev.H[1], f.H[2] - prev.H[2]), Math.hypot(f.T[0] - prev.T[0], f.T[1] - prev.T[1], f.T[2] - prev.T[2]));
+    prev = f;
+  }
+  r = far + step / 2;
+  CLIP_REACH.set(key, r);
+  return r;
+}
+
 /**
  * The bat through one shot. shot: { clip, t0, rate, aim, x, z, yaw, scale, missed, body, feet }, as MatchView plays it:
  * clip (e.g. 'shot_pull'), t0 the sim time it was played, rate its clip rate, aim the PlayerModel bat aim (or null),
@@ -297,6 +332,22 @@ export class BatSweep {
   at(t, out = newBatFrame()) {
     const c = this.clipAt(t);
     return this.batAt(c.clip, c.ct, out, this.shot.aim, this.shot);
+  }
+
+  /**
+   * A sphere (delivery frame) the whole bat stays inside through the shot: about the hips' rest point, the clip's
+   * reach (and the beaten clip's after a miss) plus the most the aim moves the bat and the bat's own thickness, all
+   * at the player's scale. out: { c: [x, y, z], r }.
+   */
+  reachSphere(out = { c: [0, 0, 0], r: 0 }) {
+    const s = this.shot, body = s.body === undefined ? 'fielder' : s.body, a = s.aim;
+    let r = clipReach(s.clip, body);
+    if (s.missed && s.clip !== 'shot_leave') r = Math.max(r, clipReach(BEATEN_OF[s.clip] || 'beatenBack', body));
+    if (a) r += Math.hypot(a.d[0], a.d[1], a.d[2]) + (a.miss ? Math.hypot(a.miss[0], a.miss[1], a.miss[2]) : 0) + (a.high ? 0.3 : 0);
+    if (s.feet) r += 0.05;   // the crease shuffle's feet move the hips a little
+    out.c[0] = s.x; out.c[1] = HIP_HEIGHT * s.scale; out.c[2] = s.z;
+    out.r = (r + 0.2) * s.scale;   // + the blade round its axis (under 9 cm) and the reach fit's slide
+    return out;
   }
 
   /** Velocity (m per sim second, delivery frame) of the point `along` metres down the bat from the handle top at sim time t. */

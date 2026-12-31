@@ -12,7 +12,7 @@ import { loadBody, RiggedBody } from './RiggedBody.js';
 import { loadGear } from './GearModels.js';
 import { bladeMaterial, batBrandFor, setBatEnvironment } from './BatLook.js';
 import { GazeSpring, lookAngles, headTarget, unwrapYaw, limitTurn, HEAD_LIMITS } from './Gaze.js';
-import { ellipseDepth, clearTurn } from './BatGuard.js';
+import { ellipseDepth, clearTurn, guardWeights } from './BatGuard.js';
 import { smooth, clamp01, aimBat } from '../game/SwingAim.js';
 import { hashStr, heightScaleFor } from './Rig.js';
 
@@ -609,11 +609,11 @@ export class PlayerModel {
         let wBody = 0;
         if (ctx?.pads !== false) {
           const clip = ctx ? ctx.clip : this.clip, ct = ctx ? ctx.t : this.clipT;
-          const shot = clip && clip.startsWith('shot_');
-          const w = shot ? Math.min(1, Math.max(0, (Math.abs((ct ?? 1) - CONTACT_T) - 0.05) / 0.1)) : 1;
+          // the body's window is closer in to contact than the pads' (the swing passes the arms and chest just before
+          // and after it); contactHold (BatContact's sync mode only, else null) keeps the bat unguarded round a
+          // predicted contact outside those windows too
+          const [w, wb] = guardWeights(clip, ct, _gw, this.contactHold ?? null);
           if (w > 0 && this.padShape) this.keepBatOffPads(fit, w);
-          // the body: closer in to contact than the pads (the swing passes the arms and chest just before and after it)
-          const wb = shot ? Math.min(1, Math.max(0, (Math.abs((ct ?? 1) - CONTACT_T) - 0.012) / 0.03)) : 1;
           wBody = this.body && this.bodyGuard !== false ? wb : 0;   // the volumes are fitted to the worn model
           (this.guardAcc || (this.guardAcc = new THREE.Quaternion())).identity();
           if (wBody > 0) {
@@ -1035,6 +1035,7 @@ const _caps = Array.from({ length: 4 }, () => ({ a: new THREE.Vector3(), b: new 
 const _segOut = { u: 0, d: 0 }, _ell = { depth: 0, nx: 0, nz: 1 };
 /** How fast the body guard's turn of the bat follows what it needs (s). */
 const GUARD_TAU = 0.04;
+const _gw = [0, 0];
 /** Turn a bat fit (H, T, F root space) by q about the point piv; the toe is kept out of the turf. */
 function turnBat(fit, piv, q, model) {
   const H = _tH.fromArray(fit.H), a = _ta.copy(H).sub(_tT.fromArray(fit.T)).normalize();

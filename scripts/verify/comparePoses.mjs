@@ -2,7 +2,8 @@
 // on one port and the working tree on another (e.g. `git worktree add ../old <commit>` and `python3 -m http.server`
 // in each), then:
 //   OLD=http://127.0.0.1:8138 NEW=http://127.0.0.1:8137 node scripts/verify/comparePoses.mjs [out.json]
-// Options (env): PARTS=geo,apply,play,live (default all), CLIPS=a,b (parts 1 and 2 only those clips), WARMUP=0 (see below).
+// Options (env): PARTS=geo,apply,play,live (default all), CLIPS=a,b (parts 1 and 2 only those clips), WARMUP=0 (see below),
+// NEW_QUERY=batcontact=shadow (the live match on the new side with that query: a flag that must not change anything).
 // Three parts, each a digest (FNV-1a over the float64 bits) of every skeleton bone's, worn limb's, pad's and the bat's
 // world matrix; on a mismatch both sides send their numbers and the largest difference is reported.
 //   1. apply: every clip (shots and beaten clips at 0.01 s, the rest at 0.05 s), the strokes with and without bat aims
@@ -24,6 +25,7 @@ const OUT = process.argv[2] || null;
 const PARTS = new Set((process.env.PARTS || 'geo,apply,play,live').split(','));
 const ONLY = process.env.CLIPS ? process.env.CLIPS.split(',') : null;
 const WARMUP = process.env.WARMUP !== '0';
+const NEW_QUERY = process.env.NEW_QUERY || '';
 const SEED = `(() => { let s = 20261231; Math.random = () => { s = (Math.imul(s, 1103515245) + 12345) >>> 0; return s / 4294967296; };
   window.__reseed = v => { s = v >>> 0; }; Date.now = () => 1767225600000; })()`;
 
@@ -143,11 +145,11 @@ async function compare(label, pages, expr) {
   return { label, same: false, n: [a.n, b.n], h: [a.h, b.h], ...diff(ka.keep, kb.keep) };
 }
 
-const report = { old: OLD, new: NEW, parts: {} };
+const report = { old: OLD, new: NEW, newQuery: NEW_QUERY || null, parts: {} };
 const log = (part, r) => { (report.parts[part] ||= []).push(r); console.log(`${part.padEnd(6)} ${r.label.padEnd(34)} ${r.same ? 'identical' : 'DIFFERENT max ' + r.maxAbs + ' (' + r.differing + ' values)'}  ${JSON.stringify(r.n)} values`); };
 
 // parts 1, 2 and the geometry, in the character showcase, worn and built-in bodies
-for (const body of ['fielder', null]) {
+for (const body of ['geo', 'apply', 'play'].some(p => PARTS.has(p)) ? ['fielder', null] : []) {
   const url = base => `${base}/?debug=characters&only=0${body ? '&body=' + body : ''}&view=bside`;
   const pages = await Promise.all([OLD, NEW].map((base, i) => openPage(`cmp-${i}-${body || 'builtin'}`, 9471 + i + (body ? 0 : 2), url(base), showcaseReady(body))));
   try {
@@ -163,7 +165,7 @@ for (const body of ['fielder', null]) {
 // part 3: a live match, the same teams and seeds on both sides
 if (PARTS.has('live')) {
   const ready = '!!window.__game && !document.getElementById("boot")';
-  const pages = await Promise.all([OLD, NEW].map((base, i) => openPage(`cmp-live-${i}`, 9481 + i, base + '/', ready)));
+  const pages = await Promise.all([OLD, NEW].map((base, i) => openPage(`cmp-live-${i}`, 9481 + i, base + '/' + (i && NEW_QUERY ? '?' + NEW_QUERY : ''), ready)));
   try {
     // the same saved state on both sides (the new build's first boot), then a reload so both start from it
     await pages[1].eval('localStorage.clear()');
@@ -224,6 +226,11 @@ if (PARTS.has('live')) {
       if (!r.same) Object.assign(r, diff(a.keep, b.keep));
       log('live', r);
       console.log('       ', a.result, '|', b.result, '|', a.clip);
+    }
+    if (NEW_QUERY) {
+      // the flag was on: what the new side's BatContact shadow recorded meanwhile
+      report.shadow = await pages[1].eval(`(() => { const S = __game.view.contactShadow; return S ? { mode: S.mode, records: S.records.length, holds: S.records.filter(r => r.hit && !r.synced).length, stats: S.stats() } : null; })()`);
+      console.log('new side BatContact:', JSON.stringify(report.shadow && { mode: report.shadow.mode, records: report.shadow.records, unsynced: report.shadow.holds }));
     }
   } finally { pages.forEach(c => c.close()); }
 }

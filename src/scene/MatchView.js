@@ -11,6 +11,8 @@ import { lengthDef } from '../game/PhysicsConfig.js';
 import { BATTER_X, STANCE_Z } from '../game/ShotModel.js';
 import { takeYaw } from '../game/DeliverySim.js';
 import { signalAt, APPEAL_WAIT } from '../game/UmpireSignals.js';
+import { contactMode } from '../game/ContactMode.js';
+import { shotClipFor, shotRate } from '../game/SwingAim.js';
 
 // An appeal (Animations.js 'appeal'): the arms are fully up APPEAL_HELD into the clip and take APPEAL_DOWN to come
 // down; the fielders react ANSWER_REACT after the umpire starts his signal.
@@ -36,10 +38,6 @@ const BAT_BLEND = { trigger: 0.18, backlift: 0.12, diveBat: 0.12, runBat: 0.22, 
 /** Time constant (s) of a batter turning to a new facing. */
 const TURN_TAU = 0.07;
 
-const SHOT_CLIP = {
-  defend: 'shot_defend', straightDrive: 'shot_straightDrive', coverDrive: 'shot_coverDrive', flick: 'shot_flick',
-  punch: 'shot_punch', cut: 'shot_cut', pull: 'shot_pull', hook: 'shot_hook', lofted: 'shot_lofted', sweep: 'shot_sweep', leave: 'shot_leave',
-};
 
 /**
  * Where the bat goes relative to the ball for a shot's outcome (batter's local space: +x towards the bowler, y up,
@@ -69,6 +67,16 @@ export class MatchView {
     this.view = new Map(); // per-actor view state
     this.recording = null;
     this.replay = null;
+    // BatContact (P2): off unless ?batcontact=shadow|sync; then each shot's contact is predicted and recorded, never used
+    // (loaded only then, so legacy batting loads none of it)
+    const mode = contactMode();
+    this.contactShadow = null;
+    this.contactReady = mode === 'legacy' ? Promise.resolve(null)
+      : import('../game/ContactShadow.js').then(M => {
+        this.contactShadow = new M.ContactShadow({ mode });
+        this.contactShadow.warmMs = this.contactShadow.warm('fielder');   // every stroke's reach for the worn body, once
+        return this.contactShadow;
+      });
 
     // Ball, shadow, streak and dust
     // Leather ball with a stitched seam (red for Tests, white otherwise), spinning in flight.
@@ -222,6 +230,7 @@ export class MatchView {
     this.stumpBy = null;      // { id, t, end }: who is breaking the wicket with the ball, from when
     this.appeal = null;       // { t, denied }: the bowler and keeper appeal to the umpire (an LBW shout)
     for (const m of this.active) { m.setBatAim(null); m.setShuffle(null); }
+    if (this.contactShadow) { this.contactShadow.pending = null; for (const m of this.active) m.contactHold = null; }
     this.update(0);
   }
 
@@ -235,25 +244,26 @@ export class MatchView {
         // and aimed at where the ball is then: a hit ball leaves from the face of the bat.
         const lead = Math.max(0.05, ev.lead || 0.14);
         const tContact = ev.tContact ?? ev.t + lead;
-        let clip = SHOT_CLIP[ev.shotId] || 'shot_defend';
-        if (ev.shotId === 'defend' && ev.foot === 'back') clip = 'shot_defendBack';
-        if (ev.stepOut && clip === 'shot_lofted') clip = 'shot_stepOut';   // the charge down the pitch, in the clip
-        const rate = ev.shotId === 'leave' ? 1.6 : CONTACT_T / Math.max(0.03, tContact - ev.t);
+        const clip = shotClipFor(ev.shotId, ev.foot, ev.stepOut);
+        const rate = shotRate(ev.shotId, ev.t, tContact);
         // the blend in from the backlift finishes well before contact, however late the shot was played
         const blend = Math.min(0.18, 0.4 * (tContact - ev.t) / (sim.deliveryScale || 1));
         // tEnd: when the eyes reach the point of contact (a leave: when the ball passes the bat)
         const tEnd = ev.shotId === 'leave' ? (sim.tBallAtBatter ?? tContact) : tContact;
         this.shotView = { clip, t0: ev.t, rate, blend, foot: ev.shotId === 'sweep' ? 'front' : ev.foot, stepOut: !!ev.stepOut, planned: !!ev.outcome, tEnd };
         this.aimStrikerShot(clip, tContact, !!ev.stepOut, ev.outcome, rate);
+        if (this.contactShadow) this.shadowBegin(ev, tContact);
         break;
       }
       case 'timing': {
         // The sim has decided the contact: pull the bat off the line for a miss, onto an edge for an edge.
         const res = sim.shotResult, m = this.strikerModel();
-        if (!res || !m?.batAim || this.shotView?.planned) break;   // a planned shot was aimed for its outcome from the start
-        const miss = res.result === 'miss' ? [0, 0.13, -0.1]
-          : res.result === 'edge' ? (res.edgeType === 'inside' ? [0, 0, 0.045] : [0, 0.01, -0.045]) : null;
-        if (miss) { m.batAim.miss = miss; m.batAim.missT = CONTACT_T - 0.02; }
+        if (res && m?.batAim && !this.shotView?.planned) {   // a planned shot was aimed for its outcome from the start
+          const miss = res.result === 'miss' ? [0, 0.13, -0.1]
+            : res.result === 'edge' ? (res.edgeType === 'inside' ? [0, 0, 0.045] : [0, 0.01, -0.045]) : null;
+          if (miss) { m.batAim.miss = miss; m.batAim.missT = CONTACT_T - 0.02; }
+        }
+        if (this.contactShadow) this.shadowSettle();
         break;
       }
       case 'stumpsHit': {
@@ -275,6 +285,43 @@ export class MatchView {
       const m = this.recording.marks;
       if (m[ev.type] == null) m[ev.type] = ev.t ?? sim.t;
     }
+  }
+
+  // ------------------------------------------------------------------ BatContact shadow (P2): records only
+  /** The striker's shot as BatSweep plays it: what the view holds now (a copy of the bat aim). */
+  shadowSpec(m, sv, missed) {
+    const a = m.batAim;
+    const aim = a ? { ...a, d: a.d.slice(), miss: a.miss ? a.miss.slice() : null, footFix: a.footFix ? a.footFix.slice() : a.footFix } : null;
+    const f = m.shuf?.applied;
+    return { clip: sv.clip, t0: sv.t0, rate: sv.rate, aim, x: m.root.position.x, z: m.root.position.z, yaw: m.root.rotation.y, scale: m.root.scale.x,
+      missed, body: m.body ? m.bodyName : null, feet: f ? { L: f.L ? f.L.slice() : null, R: f.R ? f.R.slice() : null } : null };
+  }
+
+  /** At the shot's start: predict the swing as aimed (all of it for a planned shot or a leave). */
+  shadowBegin(ev, tContact) {
+    const S = this.contactShadow, m = this.strikerModel(), sim = this.sim, sv = this.shotView;
+    S.pending = null;
+    if (m) m.contactHold = null;
+    if (!m || !sv || !m.bat || sim.tRelease == null || !sim.plan || !Number.isFinite(sv.t0)) return;
+    const leave = ev.shotId === 'leave', planned = leave || !!ev.outcome;
+    const spec = this.shadowSpec(m, sv, ev.outcome?.result === 'miss' && sv.clip !== 'shot_leave');
+    const first = S.begin({ spec, path: sim.plan.path, tRelease: sim.tRelease, tContact, shape: m.bat.children.length > 2 ? 'model' : 'builtin', planned });
+    this.shadowHold(m, first);
+    if (leave) this.shadowHold(m, S.settle({ legacy: { result: 'leave' } }));
+  }
+
+  /** At the legacy contact: the rest of the swing as settled, and the record. */
+  shadowSettle() {
+    const S = this.contactShadow, m = this.strikerModel(), sv = this.shotView, res = this.sim.shotResult;
+    if (!S.pending || !m || !sv) return;
+    const final = this.shadowSpec(m, sv, res?.result === 'miss' && sv.clip !== 'shot_leave');
+    this.shadowHold(m, S.settle({ final, legacy: res || { result: 'none' } }));
+  }
+
+  /** Sync mode: a predicted contact outside the guards' window holds them off round it (BatGuard.guardWeights). */
+  shadowHold(m, r) {
+    if (this.contactShadow.mode !== 'sync' || !r || !r.hit || r.synced) return;
+    m.contactHold = { clip: r.hitClip, ct: r.ct };
   }
 
   /** A puff now, kept for the replay. */

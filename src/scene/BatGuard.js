@@ -1,4 +1,30 @@
 // The maths of keeping the bat out of the body (PlayerModel.keepBatOffBody), as plain functions: unit tested.
+import { CONTACT_T } from './Animations.js';
+
+/**
+ * When the guards act, in clip time: in a stroke (a shot_ clip) the pad guard is off within GUARD_WINDOW.pads.off of
+ * contact and full beyond off + ramp, the body guard the same with its own (closer) window; in any other clip both
+ * are full. Inside the body's window the bat drawn is exactly BatSweep's: the contact window BatContact relies on.
+ */
+export const GUARD_WINDOW = { pads: { off: 0.05, ramp: 0.1 }, body: { off: 0.012, ramp: 0.03 } };
+
+/**
+ * The guards' weights [pads, body] (0..1) for clip `clip` at clip time ct (PlayerModel.apply). hold (optional, the
+ * contact-window hold: { clip, ct }): the bat must also be unguarded round that moment of that clip, the same windows
+ * about it (both weights are the smaller of the two). out: a 2-array filled in and returned.
+ */
+export function guardWeights(clip, ct, out = [0, 0], hold = null) {
+  const shot = clip && clip.startsWith('shot_'), P = GUARD_WINDOW.pads, B = GUARD_WINDOW.body;
+  const o = Math.abs((ct ?? 1) - CONTACT_T);
+  out[0] = shot ? Math.min(1, Math.max(0, (o - P.off) / P.ramp)) : 1;
+  out[1] = shot ? Math.min(1, Math.max(0, (o - B.off) / B.ramp)) : 1;
+  if (hold && hold.clip === clip && ct != null) {
+    const h = Math.abs(ct - hold.ct);
+    out[0] = Math.min(out[0], Math.max(0, (h - P.off) / P.ramp));
+    out[1] = Math.min(out[1], Math.max(0, (h - B.off) / B.ramp));
+  }
+  return out;
+}
 
 /**
  * How far a point is inside an ellipse (half-axes Rx, Rz) at offset (ox, oz) from its centre, and the way out
