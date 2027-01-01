@@ -7,7 +7,11 @@
 // launch's dir and elev) against the normal that would send the ball where the shot means to go (frictionless
 // impact: the ball's velocity changes only along the normal, so that normal is along v_target - v_ball); the launch
 // (speed, dir, elev) against the shot's intended direction and elevation (ShotModel.SHOTS, and the stick's dirDeg);
-// the search after the launch (a bat re-contact: when, and how fast the bat was going then); the gate's decision.
+// the search after the launch (a bat re-contact: when, how fast the bat was going then, and whether the ball was still
+// touching the bat when the search began or met it again after leaving it); for an eligible launch, the rest of the
+// swing (from the gate's window, afterS, to LATE_S after contact) searched against the ball's path for bat or pad
+// contacts the gate does not look for, and the closest they came (the true gap, not the reach sphere's); the gate's
+// decision.
 //
 // Reports, legacy against physical: runs per ball, boundary %, launch speed mean / median / p95, direction and
 // elevation by shot; bat speed at contact; re-contact and front-pad fallback frequency; clean-hit eligibility and the
@@ -17,9 +21,10 @@
 //   node scripts/verify/cleanHit.mjs [--quick] [--no-cpu] [--launcher '{"retime":false}'] [--out file.json]
 import { writeFileSync } from 'node:fs';
 import { CONFIG, SHOT_INPUTS, runCpu, userBall } from '../battingBaseline.mjs';
-import { PhysicalLaunch } from '../../src/game/PhysicalLaunch.js';
+import { PhysicalLaunch, GATE } from '../../src/game/PhysicalLaunch.js';
+import { PathBall } from '../../src/game/BatContact.js';
 import { SHOTS } from '../../src/game/ShotModel.js';
-import { launchVelocity } from '../../src/game/BallPhysics.js';
+import { launchVelocity, simulateBattedBall } from '../../src/game/BallPhysics.js';
 
 globalThis.performance ??= { now: () => Date.now() };
 const arg = k => (i => (i > 0 ? process.argv[i + 1] : null))(process.argv.indexOf(k));
@@ -46,6 +51,10 @@ const TARGET_SPEED = 25;
 // ------------------------------------------------------------------ the launcher, every decision collected
 const launcher = new PhysicalLaunch(OPTS).warm();
 const plan = launcher.plan.bind(launcher);
+// the ball after an eligible launch, to LATE_S: its own track (the launcher's are left as the plan left them), without
+// the broad phase, so the search's minDistance is the gap to the bat and pads themselves
+const LATE_S = 0.6, lateBall = new PathBall();
+lateBall.within = undefined;
 let current = null;
 const rows = [];
 launcher.plan = sim => {
@@ -85,9 +94,16 @@ function collect(d, sim) {
       // the search again (the launcher still holds this swing and the ball's new path): when, and the bat's speed then
       const C = launcher.contact[sim.physical.shape] || launcher.contact.model;
       const R2 = C.find(launcher.sweep, launcher.after, L.t + 2e-4, L.t + (launcher.gate?.afterS ?? 0.08));
-      if (R2.hit) { r.reMs = (R2.t - L.t) * 1000; r.reBatSpeed = len(R2.batV); r.reZone = R2.zone; }
+      if (R2.hit) { r.reMs = (R2.t - L.t) * 1000; r.reBatSpeed = len(R2.batV); r.reZone = R2.zone; r.reOverlap = R2.initialOverlap; }
       else if (R2.pad.hit) r.reMs = (R2.pad.t - L.t) * 1000;
     }
+  }
+  if (d.eligible) {
+    const C = launcher.contact[sim.physical.shape] || launcher.contact.model;
+    lateBall.set(simulateBattedBall({ x: L.p[0], y: L.p[1], z: L.p[2] }, { x: L.v[0], y: L.v[1], z: L.v[2] }, { dt: 1e-3, maxT: LATE_S, startT: L.t }).path, 0);
+    const R3 = C.find(launcher.sweep, lateBall, L.t + GATE.afterS, L.t + LATE_S);
+    r.late = R3.hit ? 'bat' : R3.pad.hit ? 'pad ' + R3.pad.side : null;
+    r.lateGapMm = R3.minDistance * 1000;
   }
   return r;
 }
@@ -178,7 +194,9 @@ function decisionStats(list) {
     clean: n, eligible: el.length, eligiblePct: pct(el.length, n),
     frontPad: list.filter(r => r.why === 'pad first (front)').length, frontPadPct: pct(list.filter(r => r.why === 'pad first (front)').length, n),
     reContact: list.filter(r => r.why === 'bat re-contact').length, launched: launched.length, reContactPct: pct(list.filter(r => r.why === 'bat re-contact').length, launched.length),
-    reMs: { p50: q(list.map(r => r.reMs), 0.5), min: q(list.map(r => r.reMs), 0) }, reBatSpeed: { p50: q(list.map(r => r.reBatSpeed), 0.5), max: q(list.map(r => r.reBatSpeed), 1) },
+    reMs: { p50: q(list.map(r => r.reMs), 0.5), min: q(list.map(r => r.reMs), 0) },
+    reOverlap: list.filter(r => r.why === 'bat re-contact' && r.reOverlap).length,
+    late: el.filter(r => r.late).length, lateGapMin: q(el.map(r => r.lateGapMm), 0), lateGapP5: q(el.map(r => r.lateGapMm), 0.05), reBatSpeed: { p50: q(list.map(r => r.reBatSpeed), 0.5), max: q(list.map(r => r.reBatSpeed), 1) },
     bat: { n: hit.length, mean: mean(hit.map(r => r.batSpeed)), p50: q(hit.map(r => r.batSpeed), 0.5), p95: q(hit.map(r => r.batSpeed), 0.95), normalMean: mean(hit.map(r => r.batN)), normalP50: q(hit.map(r => r.batN), 0.5) },
     batEligible: { n: el.length, mean: mean(el.map(r => r.batSpeed)), p50: q(el.map(r => r.batSpeed), 0.5), p95: q(el.map(r => r.batSpeed), 0.95), normalP50: q(el.map(r => r.batN), 0.5) },
     face: { dir: mean(hit.map(r => r.faceDir)), elev: mean(hit.map(r => r.faceElev)), needDir: mean(hit.map(r => r.needDir)), needElev: mean(hit.map(r => r.needElev)), errP50: q(hit.map(r => r.faceErr), 0.5), errStickP50: q(hit.map(r => r.faceErrStick), 0.5) },
@@ -245,6 +263,8 @@ dTable('Human batting by shot and pace / spin', Object.fromEntries(Object.entrie
 if (decisions.cpu) { dTable('AI batting, clean outcomes: all', { all: decisions.cpu.all }); dTable('AI batting by shot', decisions.cpu.shot); dTable('AI batting by pace / spin', decisions.cpu.kind); dTable('AI batting by timing', decisions.cpu.timing); }
 P('\n## Fallback reasons (clean outcomes)\n\n| Reason | Human | AI |\n|---|---|---|');
 for (const k of new Set([...Object.keys(decisions.user.all.why), ...Object.keys(decisions.cpu?.all.why || {})])) P(`| ${k} | ${decisions.user.all.why[k] || 0} | ${decisions.cpu?.all.why[k] || 0} |`);
+P(`\n## After the launch\n\nRe-contacts: the gate's search (${GATE.afterS * 1000} ms) met the bat, either with the ball still touching it where the search began (0.2 ms after contact) or again after leaving it. Later: eligible launches searched on from ${GATE.afterS * 1000} to ${LATE_S * 1000} ms.\n\n| Set | Launched | Re-contact | still touching | met again | Eligible | Bat/pad ${GATE.afterS * 1000}..${LATE_S * 1000} ms | closest (mm) min / p5 |\n|---|---|---|---|---|---|---|---|`);
+for (const [k, v] of [['human', decisions.user.all], ['AI', decisions.cpu?.all]]) if (v) P(`| ${k} | ${v.launched} | ${v.reContact} | ${v.reOverlap} | ${v.reContact - v.reOverlap} | ${v.eligible} | ${v.late} | ${f1(v.lateGapMin)} / ${f1(v.lateGapP5)} |`);
 P('\n## Front-pad fallback by shot (human / AI)\n\n| Shot | Human: front pad of clean | AI |\n|---|---|---|');
 for (const k of Object.keys(decisions.user.shot)) P(`| ${k} | ${decisions.user.shot[k].frontPad} of ${decisions.user.shot[k].clean} (${f1(decisions.user.shot[k].frontPadPct)} %) | ${decisions.cpu?.shot[k] ? `${decisions.cpu.shot[k].frontPad} of ${decisions.cpu.shot[k].clean} (${f1(decisions.cpu.shot[k].frontPadPct)} %)` : '–'} |`);
 P('\n## 30 / 144 Hz against 60 Hz\n\n```json\n' + JSON.stringify(fps) + '\n```');
