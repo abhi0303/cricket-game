@@ -68,6 +68,7 @@ export function buildDeliverySim(engine, opts) {
     fatigue: engine.fatigueOf(bowler.id),
     rng,
     unlockSpeeds: !!opts.unlockSpeeds,
+    launcher: opts.launcher || null,   // the experimental physical launch (PhysicalLaunch), none by default
   });
   sim.fieldPreset = preset;
   if (!userBowling) {

@@ -166,6 +166,10 @@ export class DeliverySim {
     this.fieldedBy = null;
 
     this.setupActors(o.field || []);
+    // the experimental physical launch (P3B, PhysicalLaunch.js): none unless the game passes one in (?batcontact=physical)
+    this.launcher = o.launcher || null;
+    this.physical = this.launcher ? this.launcher.attach(this) : null;   // its state for this delivery
+    this.launchUsed = null;     // the launch a hit left with: { physical, why, speed, dir, elev } (with a launcher)
   }
 
   // ------------------------------------------------------------------ actors
@@ -257,6 +261,7 @@ export class DeliverySim {
     const lead = SWING_LEAD * this.deliveryScale;
     this.shot = { ...s, power, precision, pressT, contact: this.contactMoment(s, pressT + lead) };
     this.planShot();
+    if (this.physical) this.launcher.plan(this);
     this.emit('shotStart', this.shotStartEvent(lead, pressT));
     return true;
   }
@@ -405,6 +410,7 @@ export class DeliverySim {
     this.scale += (target - this.scale) * (1 - Math.exp(-6 * Math.max(0, dtReal)));   // frame-rate independent ramp
     const dt = Math.min(0.05, dtReal) * this.scale;
     this.t += dt;
+    if (this.physical) this.launcher.track(this);   // the striker's crease shuffle, as the view draws it
 
     for (const a of [...this.allFielders, ...this.runners, this.umpire, this.legUmpire]) a.actionT += dt;
 
@@ -500,7 +506,10 @@ export class DeliverySim {
     const pressT = Math.max(this.t, tc - lead + err * this.deliveryScale);
     this.shot = { ...dec, pressT, cpuErr: err, contact: this.contactMoment(dec, pressT + lead) };
     this.planShot();
-    const start = () => this.emit('shotStart', this.shotStartEvent(lead, pressT));
+    const start = () => {
+      if (this.physical) this.launcher.plan(this);   // at the press (the feet's track is frozen from there)
+      this.emit('shotStart', this.shotStartEvent(lead, pressT));
+    };
     if (pressT <= this.t) start(); else this.schedule(pressT, start);
   }
 
@@ -571,10 +580,22 @@ export class DeliverySim {
         return;
       }
       const L = res.launch;
-      const v = launchVelocity(L.speed, L.dir, L.elev);
-      this.contactAt = { ...s.p };   // where it came off the bat (the field chart draws the ball's track from here)
-      this.emit('contact', { edge: res.result === 'edge', edgeType: res.edgeType, p: s.p, speed: L.speed, quality: res.quality });
-      this.startBatted({ ...s.p, y: Math.max(BALL_R, s.p.y) }, v, { startT: tRes });   // off the bat at the moment of contact
+      let v = launchVelocity(L.speed, L.dir, L.elev), p = s.p, tOff = tRes, speed = L.speed;
+      // the physical launch (a launcher's, when its gate passed): the ball off the bat as BatImpact has it, from the
+      // contact's own moment and place (within GATE.dtMs of the sim's)
+      const D = this.physical?.decision, physical = !!(D?.eligible && res.result === 'clean');
+      if (physical) {
+        const PL = D.launch;
+        v = { x: PL.v[0], y: PL.v[1], z: PL.v[2] }; p = { x: PL.p[0], y: PL.p[1], z: PL.p[2] }; tOff = PL.t; speed = PL.speed;
+      }
+      if (this.physical) {
+        this.launchUsed = physical
+          ? { physical, why: 'physical', speed, dir: D.launch.dir, elev: D.launch.elev }
+          : { physical, why: D ? D.why : 'no plan', speed, dir: L.dir, elev: L.elev };
+      }
+      this.contactAt = { ...p };   // where it came off the bat (the field chart draws the ball's track from here)
+      this.emit('contact', { edge: res.result === 'edge', edgeType: res.edgeType, p, speed, quality: res.quality });
+      this.startBatted({ ...p, y: Math.max(BALL_R, p.y) }, v, { startT: tOff });   // off the bat at the moment of contact
       this.desc = describeShot(res);
       return;
     }

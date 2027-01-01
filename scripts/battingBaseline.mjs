@@ -97,6 +97,17 @@ function ballRecord(sim, result, extra = {}) {
     extraType: result.extra,
     out: result.dismissal?.type || null,
     boundary: result.boundary,
+    // with the experimental physical launch only (legacy records are unchanged): the launch the hit left with
+    ...(sim.physical ? physicalFields(sim) : {}),
+  };
+}
+
+/** P3B: what the physical launch decided for this ball, and the launch the hit actually left with. */
+function physicalFields(sim) {
+  const D = sim.physical.decision, U = sim.launchUsed;
+  return {
+    phys: D ? { ok: !!D.eligible, why: D.why, dt: D.contact?.dtMs ?? null, zone: D.contact?.zone ?? null, ms: r6(D.ms) } : null,
+    used: U ? [U.physical ? 1 : 0, r6(U.speed), r6(U.dir), r6(U.elev)] : null,
   };
 }
 
@@ -114,9 +125,9 @@ export function fingerprint(records) {
 /**
  * The teams for a seed, with the same player ids every run. The game's ids (utils/Random.js uid) come from Math.random
  * and the clock, and a player's height is a hash of the id (Rig.heightScaleOf): nothing legacy decides depends on it,
- * but the headless contact tools (contactCalibration.mjs, contactKinematics.mjs) pose the swing at the batter's drawn
- * size. So while the teams are made, Math.random is a seeded stream and the clock stands still; both are put back at
- * once. The game's RNG is not touched.
+ * but the headless contact tools (contactCalibration.mjs, contactKinematics.mjs, the physical launch) pose the swing
+ * at the batter's drawn size. So while the teams are made, Math.random is a seeded stream and the clock stands still;
+ * both are put back at once. The game's RNG is not touched.
  */
 export function stableTeams(seed, make) {
   const random = Math.random, now = Date.now, ids = new RNG((seed ^ 0x5eed1d5) >>> 0);
@@ -126,7 +137,7 @@ export function stableTeams(seed, make) {
 }
 
 // ------------------------------------------------------------------ AI v AI
-export function runCpu(spec) {
+export function runCpu(spec, { launcher = null } = {}) {
   const records = [];
   for (const seed of range(spec.seeds)) {
     const rng = new RNG(seed);
@@ -136,7 +147,7 @@ export function runCpu(spec) {
     let n = 0, ball = 0;
     while (m.phase !== 'complete' && n++ < 6000 && (!spec.maxBalls || ball < spec.maxBalls)) {
       if (m.phase === 'break') { m.beginNextInnings({ followOn: aiEnforceFollowOn(m) }); continue; }
-      const { result, sim } = simulateBallHeadless(m, rng);
+      const { result, sim } = simulateBallHeadless(m, rng, launcher ? { launcher } : {});
       records.push(ballRecord(sim, result, { seed, ball: ball++ }));
       if (aiShouldDeclare(m)) m.declare();
     }
@@ -157,37 +168,40 @@ export function userMatch(seed, kind) {
   return { m, rng, user: a.id };
 }
 
-/** One human-batted ball: returns its record, or null if the shot could not be offered. */
-export function userBall({ seed, kind, input, err, guard }) {
+/** One human-batted ball: returns its record, or null if the shot could not be offered. inspect(sim, record), if
+ * given, is called with the played-out sim (tests look at it); hz, the frame rate the sim is stepped at to the press. */
+export function userBall({ seed, kind, input, err, guard, launcher = null, inspect = null, hz = 60 }) {
   const g = userMatch(seed, kind);
   if (!g) return null;
-  const sim = buildDeliverySim(g.m, { rng: g.rng, userTeamId: g.user });
+  const sim = buildDeliverySim(g.m, { rng: g.rng, userTeamId: g.user, launcher });
   // shuffle across the crease before the run-up, at the normal guard speed
   for (let i = 0; i < 200 && Math.abs(sim.guard - guard) > 1e-12; i++) {
     const step = GUARD.speed * 0.05 * sim.scale;
     sim.moveGuard(Math.max(-1, Math.min(1, (guard - sim.guard) / step)), 0.05);
   }
-  for (let i = 0; i < 4000 && sim.phase !== 'flight'; i++) sim.update(1 / 60);
+  for (let i = 0; i < 10000 && sim.phase !== 'flight'; i++) sim.update(1 / hz);
   if (sim.phase !== 'flight') return null;
   const sh = shotFromInput(input.button, input.sx, input.sy, { bowlerKind: sim.kind, lengthHint: sim.plan.bounceLen });
   const tc = sim.tRelease + sim.plan.path.timeAtZ(contactZ(sh.shotId, sh.foot, sh.stepOut));
   const pressT = tc - SWING_LEAD * sim.deliveryScale + err * sim.deliveryScale;
-  for (let i = 0; i < 4000 && sim.phase === 'flight' && sim.t < pressT - 1e-4; i++) {
-    sim.update(Math.min(1 / 60, Math.max(1e-4, (pressT - sim.t) / sim.scale)));
+  for (let i = 0; i < 10000 && sim.phase === 'flight' && sim.t < pressT - 1e-4; i++) {
+    sim.update(Math.min(1 / hz, Math.max(1e-4, (pressT - sim.t) / sim.scale)));
   }
   const offered = sim.phase === 'flight' && sim.inputShot({ button: input.button, sx: input.sx, sy: input.sy });
   const result = sim.fastForward();
-  return ballRecord(sim, result, { seed, input: input.name, err, guard: r6(sim.guard), offered });
+  const record = ballRecord(sim, result, { seed, input: input.name, err, guard: r6(sim.guard), offered });
+  inspect?.(sim, record);
+  return record;
 }
 
-export function runUser(spec, inputs = SHOT_INPUTS) {
+export function runUser(spec, inputs = SHOT_INPUTS, { launcher = null } = {}) {
   const records = [];
   for (const kind of spec.kinds) {
     for (const guard of spec.guards) {
       for (const input of inputs) {
         for (const err of spec.timingErrors) {
           for (const seed of range(spec.seeds)) {
-            const r = userBall({ seed, kind, input, err, guard });
+            const r = userBall({ seed, kind, input, err, guard, launcher });
             if (r) records.push(r);
           }
         }
