@@ -111,12 +111,26 @@ export function fingerprint(records) {
   return h.toString(16).padStart(8, '0');
 }
 
+/**
+ * The teams for a seed, with the same player ids every run. The game's ids (utils/Random.js uid) come from Math.random
+ * and the clock, and a player's height is a hash of the id (Rig.heightScaleOf): nothing legacy decides depends on it,
+ * but the headless contact tools (contactCalibration.mjs, contactKinematics.mjs) pose the swing at the batter's drawn
+ * size. So while the teams are made, Math.random is a seeded stream and the clock stands still; both are put back at
+ * once. The game's RNG is not touched.
+ */
+export function stableTeams(seed, make) {
+  const random = Math.random, now = Date.now, ids = new RNG((seed ^ 0x5eed1d5) >>> 0);
+  Math.random = () => ids.next();
+  Date.now = () => 0;
+  try { return make(); } finally { Math.random = random; Date.now = now; }
+}
+
 // ------------------------------------------------------------------ AI v AI
 export function runCpu(spec) {
   const records = [];
   for (const seed of range(spec.seeds)) {
     const rng = new RNG(seed);
-    const a = generateCpuTeam(rng, { difficulty: spec.difficulty }), b = generateCpuTeam(rng, { difficulty: spec.difficulty });
+    const [a, b] = stableTeams(seed, () => [generateCpuTeam(rng, { difficulty: spec.difficulty }), generateCpuTeam(rng, { difficulty: spec.difficulty })]);
     const config = spec.format === 'test' ? { format: 'test', difficulty: spec.difficulty } : { overs: spec.overs, difficulty: spec.difficulty };
     const m = new MatchEngine({ teams: [a, b], config, toss: { winner: a.id, decision: 'bat' } });
     let n = 0, ball = 0;
@@ -133,7 +147,7 @@ export function runCpu(spec) {
 // ------------------------------------------------------------------ human batting
 export function userMatch(seed, kind) {
   const rng = new RNG(seed);
-  const a = createDefaultUserTeam(rng), b = generateCpuTeam(rng, { difficulty: 'normal' });
+  const [a, b] = stableTeams(seed, () => [createDefaultUserTeam(rng), generateCpuTeam(rng, { difficulty: 'normal' })]);
   const m = new MatchEngine({ teams: [a, b], config: { overs: 5, difficulty: 'normal' }, toss: { winner: a.id, decision: 'bat' } });
   // the first bowler of the wanted kind (the AI's choice is skipped so pace and spin are both covered)
   const ids = m.eligibleBowlers();
