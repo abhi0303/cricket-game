@@ -15,14 +15,14 @@
 // swing against the ball's new path (it must leave the bat and pads cleanly). Defensive blocks are drawn with a foot
 // moved clear of its pad by the drawn pads (PlayerModel.aimShot's footFix), which cannot be reproduced here, so they
 // keep the view's own aim and the legacy launch.
-import { BatSweep, clipReach } from './BatSweep.js';
+import { BatSweep, clipReach, newBatFrame } from './BatSweep.js';
 import { BatContact, PathBall } from './BatContact.js';
 import { planAim } from './ContactAim.js';
 import { CreaseShuffle } from './CreaseShuffle.js';
 import { batImpact, newImpact, launchAngles } from './BatImpact.js';
 import { shotClipFor, shotRate } from './SwingAim.js';
 import { planTiming, clipPath, RETIME } from './SwingTiming.js';
-import { normalizeIntent, timingParams, aimParams } from './ContactIntent.js';
+import { normalizeIntent, timingParams, aimParams, nominalSpeedIntent, INTENT_LIMITS } from './ContactIntent.js';
 import { BATTER_X, STANCE_Z } from './ShotModel.js';
 import { simulateBattedBall } from './BallPhysics.js';
 import { playerScale, heightScaleOf } from '../scene/Rig.js';
@@ -35,6 +35,17 @@ import { CLIPS, DEFENCE_AIM, PHYSICAL_CLIPS } from '../scene/Animations.js';
  */
 export const GATE = { tieMs: 1, dtMs: 1, residualMm: 20, minSeparation: 0.5, afterS: 0.08 };
 
+/**
+ * P3D-D2, a speed intent met on the swing as drawn: the aimed middle's speed at contact is measured by a central
+ * difference h either side (s; BatContact's own step for the bat's velocity at contact), and counts as the speed asked
+ * for within tol of it (a share: the re-timing's own accuracy, SwingTiming.RETIME.step's "about 1 % of the planned
+ * speed").
+ */
+export const SPEED_FIT = { h: 1e-5, tol: 0.01 };
+
+/** The intent the game's physical mode plays with (MatchView; P3D-D2): every hit at its stroke's own speed. */
+export const GAME_INTENT = nominalSpeedIntent;
+
 const r6 = v => Math.round(v * 1e6) / 1e6;
 const copy3 = a => [a[0], a[1], a[2]];
 
@@ -44,8 +55,9 @@ export class PhysicalLaunch {
    * (clean or edged) is swung re-timed (P3C, SwingTiming: fastest at contact, slowing after it), else at the legacy
    * clip rate (as P3B); faces: a clean hit is played with the stroke's physical-mode clip (P3C-2,
    * Animations.PHYSICAL_CLIPS: its face at contact re-authored), else with the legacy clip.
-   * intent (P3D-D1; none in the game yet): (sim, P) => a contact intent (ContactIntent) for the shot being planned, or
-   * null; with none, or one that asks for nothing, every decision is P3C's, bit for bit.
+   * intent (P3D-D1): (sim, P) => a contact intent (ContactIntent) for the shot being planned, or null; with none, or
+   * one that asks for nothing, every decision is P3C's, bit for bit. The game's physical mode passes GAME_INTENT
+   * (P3D-D2); the default here stays none.
    */
   constructor({ body = 'fielder', shape = 'model', retime = true, faces = true, intent = null } = {}) {
     this.body = body;
@@ -54,6 +66,7 @@ export class PhysicalLaunch {
     this.faces = faces;
     this.intent = intent;
     this.sweep = new BatSweep();
+    this._fa = newBatFrame(); this._fb = newBatFrame();
     this.ball = new PathBall();
     this.after = new PathBall();
     this.contact = { model: new BatContact({ shape: 'model' }), builtin: new BatContact({ shape: 'builtin' }) };
@@ -102,10 +115,23 @@ export class PhysicalLaunch {
     };
   }
 
+  /** The speed (m/s, delivery frame) of the bat's middle at sim time t on the swing of spec drawn with aim. */
+  middleSpeed(spec, aim, t) {
+    const keep = spec.aim, h = SPEED_FIT.h;
+    spec.aim = aim;
+    this.sweep.setShot(spec);
+    const a = this.sweep.at(t - h, this._fa), b = this.sweep.at(t + h, this._fb);
+    spec.aim = keep;
+    this.sweep.setShot(spec);
+    return a && b ? Math.hypot(b.sweet[0] - a.sweet[0], b.sweet[1] - a.sweet[1], b.sweet[2] - a.sweet[2]) / (2 * h) : null;
+  }
+
   /**
    * At the shot's start (the sim's outcome decided, sim.shot.outcome): the swing, the contact, the gate and the
    * launch. Returns the decision (also sim.physical.decision): { eligible, why, aim (for the view, or null: it aims
-   * itself), spec, contact, launch }, and intent (only when the launcher's intent asked for something: as normalized).
+   * itself), spec, contact, launch }, intent (only when the launcher's intent asked for something: as normalized) and
+   * speed (P3D-D2, only when it asked for a speed and the swing is re-timed: { requested, aimed0, planned, aimed,
+   * reached, why }, m/s).
    * No RNG, nothing in the sim changed but the decision itself. An intent that is not valid (ContactIntent) is turned
    * away ('bad intent': the view aims itself and the legacy launch stands).
    */
@@ -134,12 +160,48 @@ export class PhysicalLaunch {
     // a defensive block's dodging foot is moved clear of the drawn pads (PlayerModel.aimShot): the view aims it
     if (DEFENCE_AIM[spec.clip]) return finish(o.result === 'clean' ? 'block' : 'edge');
     const tContact = sh.contact.t, path = sim.plan.path;
-    this.sweep.setShot(spec);
-    const plan = planAim({ sweep: this.sweep, shot: spec, outcome: o, path, tRelease: sim.tRelease, tContact, shape: P.shape, ...aimParams(intent, spec.retime, spec.t0, tContact) });
+    const aimFor = () => {
+      this.sweep.setShot(spec);
+      return planAim({ sweep: this.sweep, shot: spec, outcome: o, path, tRelease: sim.tRelease, tContact, shape: P.shape, ...aimParams(intent, spec.retime, spec.t0, tContact) });
+    };
+    const drawn = a => {
+      const x = { clip: a.clip, d: copy3(a.d), t: a.t, sigma: a.sigma, miss: null, missT: 0, twist: a.twist || 0 };
+      if (a.yaw) { x.yaw = a.yaw; if (a.pivot) x.pivot = a.pivot.slice(); }
+      return x;
+    };
+    let plan = aimFor();
     if (!plan) return finish(o.result === 'clean' ? 'no aim' : 'edge');
+    // P3D-D2: a speed intent is the bat's speed at contact on the swing as drawn. The swing was re-timed for it, then
+    // aimed; the aim changes the speed there (its body follow and reach fit move with clip time, so the change is a
+    // share of the speed): re-timed once for speed x speed / a1, and aimed again (its face turn depends on the bat's
+    // velocity). Where the aim's change is not a share of the speed (a few cuts and flicks), the rescaled swing can end
+    // further from the speed asked than the first: the first is kept then, as it is when the re-timed swing cannot be
+    // aimed. decision.speed: what was asked, the aimed speed of the first swing (aimed0) and of the one kept (aimed),
+    // the speed the kept one is re-timed for, reached (aimed within SPEED_FIT.tol of the speed asked), and if not, why:
+    // time (too late to swing that slowly: the re-timing goes as slowly as the time left allows, as P3C's does), limit
+    // (the rescale passed INTENT_LIMITS.speed), no aim (the re-timed swing could not be aimed), residual (still off).
+    if (intent?.speed != null && spec.retime) {
+      const want = intent.speed, a1 = this.middleSpeed(spec, drawn(plan.aim), tContact);
+      const sp = d.speed = { requested: want, aimed0: a1 == null ? null : r6(a1), planned: want, aimed: a1 == null ? null : r6(a1), reached: false, why: null };
+      const near = v => Math.abs(v / want - 1) <= SPEED_FIT.tol;
+      if (!(a1 > 0)) sp.why = 'no bat';
+      // too late for a swing that slow: it already goes as slowly as the time left allows (faster than asked)
+      else if (spec.retime.vc > spec.retime.V) sp.why = near(a1) ? null : 'time';
+      else {
+        const R1 = spec.retime, plan1 = plan, [lo, hi] = INTENT_LIMITS.speed, S0 = want * want / a1, S = Math.min(hi, Math.max(lo, S0));
+        spec.retime = planTiming(spec.clip, { t0: spec.t0, tContact, rate: spec.rate, scale: spec.scale, body: P.body, ...timingParams(intent), speed: S });
+        plan = aimFor();
+        const a2 = plan ? this.middleSpeed(spec, drawn(plan.aim), tContact) : null;
+        let aimed = a2;
+        // the first swing nearer the speed asked (or the only one aimed): kept
+        if (!(a2 > 0) || Math.abs(a2 - want) > Math.abs(a1 - want)) { spec.retime = R1; plan = plan1; aimed = a1; } else sp.planned = r6(S);
+        sp.aimed = r6(aimed);
+        if (!near(aimed)) sp.why = S !== S0 ? 'limit' : spec.retime.vc > spec.retime.V ? 'time' : a2 > 0 ? 'residual' : 'no aim';
+      }
+      sp.reached = !sp.why;
+    }
     const a = plan.aim;
-    d.aim = { clip: a.clip, d: copy3(a.d), t: a.t, sigma: a.sigma, miss: null, missT: 0, twist: a.twist || 0 };
-    if (a.yaw) { d.aim.yaw = a.yaw; if (a.pivot) d.aim.pivot = a.pivot.slice(); }
+    d.aim = drawn(a);
     d.residualMm = r6(Math.hypot(plan.residual[0], plan.residual[1], plan.residual[2]) * 1000);
     spec.aim = d.aim;   // the swing as the view draws it (an edge's too)
     if (o.result !== 'clean') return finish('edge');

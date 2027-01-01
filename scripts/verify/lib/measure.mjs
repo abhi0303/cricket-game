@@ -12,6 +12,7 @@
 // the target normal), not a fixed speed.
 import { batImpact, newImpact } from '../../../src/game/BatImpact.js';
 import { launchVelocity } from '../../../src/game/BallPhysics.js';
+import { GAME_INTENT } from '../../../src/game/PhysicalLaunch.js';
 
 export const DEG = 180 / Math.PI;
 export const fin = a => a.filter(x => x != null && Number.isFinite(x));
@@ -155,4 +156,18 @@ export function targetNormal(R, scale, dir, elev, { passes = 2, fallback = 25 } 
     n = unit([t.x - vb[0], t.y - vb[1], t.z - vb[2]]);
   }
   return { n, speed };
+}
+
+/**
+ * The launcher's contact intent from a tool's --intent (P3D-D2): game (the default: what the game's physical mode
+ * plays, PhysicalLaunch.GAME_INTENT, every hit at its stroke's own speed), none (no intent: P3C's swing), or speed=N
+ * (every hit, clean or edged, asked for N m/s). Returns { label, intent }.
+ */
+export function intentOption(v) {
+  if (v == null || v === 'game') return { label: 'game', intent: GAME_INTENT };
+  if (v === 'none') return { label: 'none', intent: null };
+  const m = /^speed=([0-9]+(?:\.[0-9]+)?)$/.exec(v);
+  if (!m) throw new Error(`--intent ${v}: game, none or speed=N (m/s)`);
+  const speed = +m[1];
+  return { label: v, intent: sim => { const r = sim?.shot?.outcome?.result; return r === 'clean' || r === 'edge' ? { speed } : null; } };
 }

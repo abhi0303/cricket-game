@@ -2,19 +2,32 @@
 // is planned, so that everything after it stays physical (the swing re-timed and aimed to it, BatContact finding the
 // contact on the swing as drawn, BatImpact giving the launch). Nothing here steers the ball after the impact.
 //
-// P3D-D1 adds only the fields and the plumbing; nothing in the game makes an intent yet, so every swing is P3C's. The
-// fields (all optional; absent or zero is P3C's behaviour):
+// P3D-D1 added the fields and the plumbing; P3D-D2 gives `speed` its meaning at contact and the game's physical mode
+// its one intent (GAME_INTENT in PhysicalLaunch: nominalSpeedIntent, every hit at its stroke's own speed). A launcher
+// without an intent, or with one that asks for nothing, plays P3C's swing, bit for bit. The fields (all optional;
+// absent or zero is P3C's behaviour):
 // - phase (s of sim time): where in the swing the ball is met. The stroke's contact key is reached `phase` before the
 //   sim's contact (> 0: the bat is past its key when it meets the ball, as when played early; < 0: not yet at it, as
 //   when played late). Only for re-timed swings (SwingTiming.planTiming); the sim's contact time is unchanged.
-// - speed (m/s, at the player's size): the bat's middle at the contact key, in place of the stroke's own
-//   (RETIME.speedPerPower x the shot's power). Null: the stroke's own.
+// - speed (m/s, at the player's size; P3D-D2): the speed of the bat's middle (BatGeometry.SWEET down the blade, the
+//   point the re-timing follows) at the moment of contact, on the swing as drawn: aimed, as BatContact searches it.
+//   The re-timing is planned for it, the aim planned, the aimed middle's speed there measured (a1), and the swing
+//   re-timed once for speed x speed / a1 (PhysicalLaunch.plan): at contact the aim's fade is at its peak, so what the
+//   aim does to the bat's speed there moves with clip time and scales with the re-timing's rate, a share of the speed
+//   the rescale takes out (where it is not a share, as for a few cuts and flicks, the swing nearer the speed asked is
+//   kept). Reached: within 1 % (PhysicalLaunch.SPEED_FIT.tol). Not reached when the swing cannot be that slow in the
+//   time left (P3C's late swing: faster than asked), the rescale passes INTENT_LIMITS.speed, or the residual stays
+//   (decision.speed says which). Null: P3C's swing (the un-aimed
+//   middle at the contact key at the stroke's own speed, RETIME.speedPerPower x the shot's power; the aim then changes
+//   it at contact: early hits slower, late ones faster).
 // - yaw (rad): the swing turned about a vertical axis (SwingAim.yawBat: + towards the off side, +z), its velocity with
 //   it, faded in and out with the aim; pivot: that axis, [x, z] in the player's root space (null: the root's origin,
 //   the batter's stance, fixed through the shot).
 // - twist (rad): the face turned about the bat's axis, where the calibrated aim's own face correction starts from
 //   (ContactAim.planAim's twist0).
 import { retimedClipTime, retimedAimTime } from '../scene/Motion.js';
+import { RETIME } from './SwingTiming.js';
+import { SHOTS } from './ShotModel.js';
 
 /** The most an intent may ask: phase (s), yaw and twist (rad), the speed's range (m/s). */
 export const INTENT_LIMITS = { phase: 0.05, yaw: Math.PI / 3, twist: Math.PI / 3, speed: [1, 45] };
@@ -72,4 +85,23 @@ export function aimParams(intent, R, t0, tContact) {
   if (intent.yaw) { o.yaw = intent.yaw; if (intent.pivot) o.pivot = intent.pivot.slice(); }
   if (intent.twist) o.twist0 = intent.twist;
   return o;
+}
+
+const STROKES = new Set(Object.values(RETIME.clips));
+/**
+ * A shot's own contact speed (m/s at the player's size): RETIME.speedPerPower x its power (ShotModel.SHOTS), the speed
+ * P3C's re-timing plans for its stroke; null for a shot whose stroke is not re-timed (a block, the leave).
+ */
+export function nominalSpeed(shotId) { return STROKES.has(shotId) ? RETIME.speedPerPower * SHOTS[shotId].power : null; }
+
+/**
+ * P3D-D2, the game's physical mode: a hit (clean or edged) met at its stroke's own speed (nominalSpeed) on the swing as
+ * drawn, so the aim no longer makes early hits slower and late ones faster. Nothing else: no phase, turn or twist.
+ * Null for a miss, a leave, a block (not re-timed) or no shot.
+ */
+export function nominalSpeedIntent(sim) {
+  const sh = sim?.shot, r = sh?.outcome?.result;
+  if (r !== 'clean' && r !== 'edge') return null;
+  const speed = nominalSpeed(sh.shotId);
+  return speed == null ? null : { speed };
 }

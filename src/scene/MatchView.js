@@ -64,7 +64,8 @@ export class MatchView {
       : Promise.all([import('../game/ContactShadow.js'), mode === 'physical' ? import('../game/PhysicalLaunch.js') : null]).then(([M, PL]) => {
         this.contactShadow = new M.ContactShadow({ mode });
         this.contactShadow.warmMs = this.contactShadow.warm('fielder');   // every stroke's reach for the worn body, once
-        if (PL) this.launcher = new PL.PhysicalLaunch({ body: 'fielder', shape: 'model' });
+        // every hit met at its stroke's own speed on the swing as drawn (P3D-D2: PhysicalLaunch.GAME_INTENT)
+        if (PL) this.launcher = new PL.PhysicalLaunch({ body: 'fielder', shape: 'model', intent: PL.GAME_INTENT });
         return this.contactShadow;
       });
 

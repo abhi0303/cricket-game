@@ -16,17 +16,18 @@
 // horizontal-bat shots), against the stick's whole range; the rest is reported as unreachable.
 //
 //   node scripts/verify/stickSweep.mjs [--quick] [--seeds 1001,1015] [--errs 0,-0.05,0.05] [--guards 0] [--shapes model,builtin]
-//        [--launcher '{}'] [--out file.json]
+//        [--launcher '{}'] [--intent game|none|speed=N] [--out file.json]
 import { writeFileSync } from 'node:fs';
 import { userBall } from '../battingBaseline.mjs';
 import { PhysicalLaunch } from '../../src/game/PhysicalLaunch.js';
 import { SHOTS, shotFromInput } from '../../src/game/ShotModel.js';
-import { q, median, mean, pct, wrap, groupBy, spearman, slope } from './lib/measure.mjs';
+import { q, median, mean, pct, wrap, groupBy, spearman, slope, intentOption } from './lib/measure.mjs';
 
 globalThis.performance ??= { now: () => Date.now() };
 const arg = k => (i => (i > 0 ? process.argv[i + 1] : null))(process.argv.indexOf(k));
 const QUICK = process.argv.includes('--quick'), OUT = arg('--out');
 const OPTS = arg('--launcher') ? JSON.parse(arg('--launcher')) : {};
+const INTENT = intentOption(arg('--intent') ?? undefined);   // P3D-D2: game (default), none (P3C) or speed=N
 const SHAPES = (arg('--shapes') || OPTS.shape || 'model').split(',');
 const [S0, S1] = (arg('--seeds') || (QUICK ? '1001,1003' : '1001,1015')).split(',').map(Number);
 const ERRS = (arg('--errs') || (QUICK ? '0' : '0,-0.05,0.05')).split(',').map(Number);
@@ -53,7 +54,7 @@ for (const S of SHOT_STICK) {
 const horizontal = shot => SHOTS[shot]?.bat === 'horizontal';
 const TOL = shot => (horizontal(shot) ? 10 : 6);
 
-const launchers = Object.fromEntries(SHAPES.map(s => [s, new PhysicalLaunch({ ...OPTS, shape: s }).warm()]));
+const launchers = Object.fromEntries(SHAPES.map(s => [s, new PhysicalLaunch({ ...OPTS, shape: s, intent: INTENT.intent }).warm()]));
 
 // ------------------------------------------------------------------ the balls
 const t0 = performance.now();
@@ -134,11 +135,11 @@ for (const side of ['legacy', ...SHAPES]) {
 const violations = iso.filter(x => !x.ok).map(x => key(x.g[0]));
 
 // ------------------------------------------------------------------ print
-const out = { node: process.version, quick: QUICK, launcherOpts: OPTS, shapes: SHAPES, seeds: [S0, S1], errs: ERRS, guards: GUARDS, sticks: Object.fromEntries(SHOT_STICK.map(S => [S.shot, S.sx])), balls: balls.length, groups: groups.length, isolationViolations: violations, result };
+const out = { node: process.version, quick: QUICK, launcherOpts: OPTS, intent: INTENT.label, shapes: SHAPES, seeds: [S0, S1], errs: ERRS, guards: GUARDS, sticks: Object.fromEntries(SHOT_STICK.map(S => [S.shot, S.sx])), balls: balls.length, groups: groups.length, isolationViolations: violations, result };
 if (OUT) writeFileSync(OUT, JSON.stringify(out, (k, v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v), 1) + '\n');
 const P = s => console.log(s);
 const merge = iv => { const o = []; for (const [a, b] of iv) { if (o.length && a <= o[o.length - 1][1]) o[o.length - 1][1] = b; else o.push([a, b]); } return o; };
-P(`# Stick sweep: legacy against physical (${QUICK ? 'quick' : 'full'}, node ${process.version}, launcher ${JSON.stringify(OPTS)}, bats ${SHAPES.join(' + ')}, seeds ${S0}..${S1}, errors ${ERRS.join(', ')}, guards ${GUARDS.join(', ')})\n`);
+P(`# Stick sweep: legacy against physical (${QUICK ? 'quick' : 'full'}, node ${process.version}, launcher ${JSON.stringify(OPTS)}, intent ${INTENT.label}, bats ${SHAPES.join(' + ')}, seeds ${S0}..${S1}, errors ${ERRS.join(', ')}, guards ${GUARDS.join(', ')})\n`);
 P(`${balls.length} balls in ${groups.length} groups (one ball, shot, timing and guard with every stick value). Isolation: the legacy outcome was the same across the stick in ${groups.length - violations.length} groups; ${violations.length} were left out${violations.length ? ` (${violations.slice(0, 8).join('; ')}${violations.length > 8 ? ' ...' : ''})` : ''}.\n`);
 P('Per group medians over groups with at least 3 launched points. Slope: launch direction per degree of dirDeg (legacy launches along it: 1). Coverage: the launch direction\'s span as a share of dirDeg\'s. Error: |launch dir − dirDeg| over every point. Speed var: max / min − 1 across the range; elev var: max − min. Eligible: share of clean balls launched physically across the range, and the share of groups whose stick nearest the nominal direction was launched.\n');
 for (const side of ['legacy', ...SHAPES]) {

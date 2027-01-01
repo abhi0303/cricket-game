@@ -21,22 +21,26 @@
 // AI matches). P3D-D0: every physical pass once per bat shape (--shapes model,builtin: the GLB-derived bat and the
 // built-in one, each reported on its own), and the human grid with the game's assisted running (--running assist: the
 // AI runs for the human batter, so the runs are run as well as hit; without it only boundaries score). Plus 30 / 60 /
-// 144 Hz agreement.
+// 144 Hz agreement. P3D-D2: --intent (game, the default: the game's physical mode; none: P3C's swing; speed=N), and
+// the speeds at the sim's contact: the aimed bat middle's (what a speed intent sets), the bat's at the contact point,
+// the relative impact speed, with the speed intent's result (asked, reached, or why not).
 //
-//   node scripts/verify/cleanHit.mjs [--quick] [--no-cpu] [--launcher '{"retime":false}'] [--shapes model,builtin]
+//   node scripts/verify/cleanHit.mjs [--quick] [--no-cpu] [--launcher '{"retime":false}'] [--intent game|none|speed=N] [--shapes model,builtin]
 //        [--running assist] [--boot 2000] [--out file.json]
 import { writeFileSync } from 'node:fs';
 import { CONFIG, SHOT_INPUTS, runCpu, userBall } from '../battingBaseline.mjs';
 import { PhysicalLaunch, GATE } from '../../src/game/PhysicalLaunch.js';
 import { PathBall } from '../../src/game/BatContact.js';
 import { SHOTS } from '../../src/game/ShotModel.js';
+import { nominalSpeed } from '../../src/game/ContactIntent.js';
 import { launchVelocity, simulateBattedBall } from '../../src/game/BallPhysics.js';
-import { fin, q, mean, pct, wrap, dot, len, unit, angles, angleBetween, groupBy, histogram, outcomeCI, targetNormal, DEG } from './lib/measure.mjs';
+import { fin, q, mean, pct, wrap, dot, len, unit, angles, angleBetween, groupBy, histogram, outcomeCI, targetNormal, DEG, intentOption } from './lib/measure.mjs';
 
 globalThis.performance ??= { now: () => Date.now() };
 const arg = k => (i => (i > 0 ? process.argv[i + 1] : null))(process.argv.indexOf(k));
 const QUICK = process.argv.includes('--quick'), NO_CPU = process.argv.includes('--no-cpu'), OUT = arg('--out');
 const OPTS = arg('--launcher') ? JSON.parse(arg('--launcher')) : {};
+const INTENT = intentOption(arg('--intent') ?? undefined);   // P3D-D2: game (default), none (P3C) or speed=N
 const SHAPES = (arg('--shapes') || OPTS.shape || 'model').split(',');
 const RUNNING = arg('--running') || 'none';
 const BOOT = +(arg('--boot') || 2000);
@@ -55,7 +59,7 @@ const LATE_S = 0.6;
 let current = null;
 const rows = [];
 function makeLauncher(shape) {
-  const launcher = new PhysicalLaunch({ ...OPTS, shape }).warm();
+  const launcher = new PhysicalLaunch({ ...OPTS, shape, intent: INTENT.intent }).warm();
   const plan = launcher.plan.bind(launcher);
   // the ball after an eligible launch, to LATE_S: its own track (the launcher's are left as the plan left them),
   // without the broad phase, so the search's minDistance is the gap to the bat and pads themselves
@@ -77,13 +81,22 @@ function collect(d, sim, launcher, lateBall) {
     terr: o?.timingError ?? null, res: o?.result || null, why: d.eligible ? 'eligible' : d.why, eligible: d.eligible,
     rate: spec?.rate ?? null, T: sh ? sh.contact.t - sh.pressT : null, twistDeg: d.aim ? (d.aim.twist || 0) * DEG : null, residualMm: d.residualMm ?? null,
     dirDeg: sh?.dirDeg ?? null, scale: spec?.scale ?? null, retime: spec?.retime ? 1 : 0,
+    spReq: d.speed?.requested ?? null, spReached: d.speed ? d.speed.reached : null, spWhy: d.speed?.why ?? null, spAimed0: d.speed?.aimed0 ?? null,
   };
+  // the aimed bat middle's speed at the sim's contact, on the swing as drawn (what a speed intent sets; P3D-D2), and
+  // at the contact BatContact found (within GATE.dtMs of it), against the stroke's own speed (ContactIntent.nominalSpeed)
+  if (d.aim && spec?.retime && sh) {
+    r.mid = launcher.middleSpeed(spec, spec.aim, sh.contact.t);
+    r.nom = nominalSpeed(r.shot);
+    if (c?.hit) r.midC = launcher.middleSpeed(spec, spec.aim, c.t);
+  }
   if (c?.hit) {
     const n = c.n, vb = c.batV, vball = c.ballV;
     const nA = angles(n);
     Object.assign(r, {
       zone: c.zone, dtMs: c.dtMs, along: -c.local[1], across: c.local[0],
       batSpeed: len(vb), batN: dot(vb, n), ballSpeed: len(vball), ballN: -dot(vball, n), vn: c.vn,
+      rel: len([vball[0] - vb[0], vball[1] - vb[1], vball[2] - vb[2]]), approach: -c.vn,
       faceDir: nA.dir, faceElev: nA.elev,
     });
     const S = SHOTS[r.shot];
@@ -236,11 +249,19 @@ function analyse(shape) {
   const userRows = planned.filter(r => r.set === 'user'), cpuRows = planned.filter(r => r.set !== 'user');
   const decisions = {
     user: { all: decisionStats(userRows), shot: by(userRows, r => r.shot), kind: by(userRows, r => r.kind), timing: by(userRows, timingOf), shotTiming: by(userRows, r => `${r.shot} ${timingOf(r)}`), shotKind: by(userRows, r => `${r.shot} ${r.kind}`) },
-    cpu: cpuRows.length ? { all: decisionStats(cpuRows), shot: by(cpuRows, r => r.shot), kind: by(cpuRows, r => r.kind), timing: by(cpuRows, timingOf) } : null,
+    cpu: cpuRows.length ? { all: decisionStats(cpuRows), shot: by(cpuRows, r => r.shot), kind: by(cpuRows, r => r.kind), timing: by(cpuRows, timingOf), shotTiming: by(cpuRows, r => `${r.shot} ${timingOf(r)}`) } : null,
   };
-  return { summary, outcomes, ci, hist, launches, decisions, fps: fpsCheck(launchers[shape]) };
+  // P3D-D2: the speed intent over every planned hit (clean and edged): where it was not reached, and why
+  const asked = rows.filter(r => r.shape === shape && r.spReq != null);
+  const reach = list => ({ asked: list.length, reached: list.filter(r => r.spReached).length, why: Object.fromEntries(Object.entries(groupBy(list.filter(r => !r.spReached), r => r.spWhy || '?')).map(([k, g]) => [k, g.length])), before: tri3(list.map(r => r.spAimed0 / r.spReq)), after: tri3(list.filter(r => r.spReached).map(r => r.mid / r.spReq)) });
+  const speedIntent = {
+    user: { all: reach(asked.filter(r => r.set === 'user')), shotTiming: Object.fromEntries(Object.entries(groupBy(asked.filter(r => r.set === 'user'), r => `${r.shot} ${timingOf(r)}`)).map(([k, g]) => [k, reach(g)])) },
+    cpu: { all: reach(asked.filter(r => r.set !== 'user')), shotTiming: Object.fromEntries(Object.entries(groupBy(asked.filter(r => r.set !== 'user'), r => `${r.shot} ${timingOf(r)}`)).map(([k, g]) => [k, reach(g)])) },
+  };
+  return { summary, outcomes, ci, hist, launches, decisions, speedIntent, fps: fpsCheck(launchers[shape]) };
 }
 
+const tri3 = a => ({ n: fin(a).length, p10: q(a, 0.1), p50: q(a, 0.5), p90: q(a, 0.9) });
 function decisionStats(list) {
   const n = list.length, hit = list.filter(r => r.batSpeed != null), el = list.filter(r => r.eligible), launched = list.filter(r => r.speed != null);
   const why = {};
@@ -260,6 +281,13 @@ function decisionStats(list) {
     },
     launch: { n: launched.length, speed: mean(launched.map(r => r.speed)), median: q(launched.map(r => r.speed), 0.5), p95: q(launched.map(r => r.speed), 0.95), dir: mean(launched.map(r => r.dir)), elev: mean(launched.map(r => r.elev)) },
     twistP50: q(list.map(r => Math.abs(r.twistDeg ?? NaN)), 0.5), rateP50: q(list.map(r => r.rate), 0.5), TmsP50: q(list.map(r => r.T * 1000), 0.5),
+    // P3D-D2: speeds at the sim's contact on eligible hits (m/s): the aimed middle, the contact point, its normal part,
+    // the ball relative to the bat and its normal approach; the launch; and the speed intent over every planned clean hit
+    speeds: {
+      mid: tri3(el.map(r => r.mid)), midC: tri3(el.map(r => r.midC)), midRatio: tri3(el.map(r => r.mid / r.nom)), midCRatio: tri3(el.map(r => r.midC / r.nom)), bat: tri3(el.map(r => r.batSpeed)), batN: q(el.map(r => r.batN), 0.5), rel: q(el.map(r => r.rel), 0.5), approach: q(el.map(r => r.approach), 0.5),
+      launch: tri3(launched.map(r => r.speed)), elev: q(launched.map(r => r.elev), 0.5), dir: q(launched.map(r => r.dir), 0.5),
+      intent: { asked: list.filter(r => r.spReq != null).length, reached: list.filter(r => r.spReached === true).length },
+    },
     why: Object.fromEntries(Object.entries(why).sort((a, b) => b[1] - a[1])),
   };
 }
@@ -289,13 +317,13 @@ function fpsCheck(launcher) {
 const A = Object.fromEntries(SHAPES.map(s => [s, analyse(s)]));
 
 // ------------------------------------------------------------------ print
-const out = { node: process.version, quick: QUICK, launcherOpts: OPTS, shapes: SHAPES, running: RUNNING, boot: BOOT, targetSpeed: TARGET_SPEED, legacyHits: { user: hits(userL).length, cpu: hits(cpuL).length }, byShape: A };
+const out = { node: process.version, quick: QUICK, launcherOpts: OPTS, intent: INTENT.label, shapes: SHAPES, running: RUNNING, boot: BOOT, targetSpeed: TARGET_SPEED, legacyHits: { user: hits(userL).length, cpu: hits(cpuL).length }, byShape: A };
 if (OUT) writeFileSync(OUT, JSON.stringify(out, (k, v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v), 1) + '\n');
 
 const P = s => console.log(s);
 const ciTxt = c => (c && Number.isFinite(c.value) ? `${f3(c.value)} [${f3(c.lo)}, ${f3(c.hi)}]` : '–');
 const ci1 = c => (c && Number.isFinite(c.value) ? `${f1(c.value)} [${f1(c.lo)}, ${f1(c.hi)}]` : '–');
-P(`# Clean hit against legacy (${QUICK ? 'quick' : 'full'}, node ${process.version}, launcher ${JSON.stringify(OPTS)}, bats ${SHAPES.join(' + ')}, human running: ${RUNNING === 'assist' ? 'assisted (AI runs)' : 'none (boundaries only)'})\n`);
+P(`# Clean hit against legacy (${QUICK ? 'quick' : 'full'}, node ${process.version}, launcher ${JSON.stringify(OPTS)}, intent ${INTENT.label}, bats ${SHAPES.join(' + ')}, human running: ${RUNNING === 'assist' ? 'assisted (AI runs)' : 'none (boundaries only)'})\n`);
 P('## Outcomes by bat, legacy → physical (95 % bootstrap intervals: human paired, AI unpaired)\n\n| Set | Bat | Balls | Runs/ball L → P | P − L [95 %] | P / L [95 %] | Boundary % L → P | P − L [95 %] | Launch speed mean L → P | median | p95 | Physical hits |\n|---|---|---|---|---|---|---|---|---|---|---|---|');
 for (const shape of SHAPES) for (const set of ['user', 'cpu']) {
   const v = A[shape].summary[set], c = A[shape].ci[set]?.all;
@@ -361,5 +389,39 @@ for (const shape of SHAPES) {
   for (const [k, v] of [['human', decisions.user.all], ['AI', decisions.cpu?.all]]) if (v) P(`| ${k} | ${v.launched} | ${v.reContact} | ${v.reOverlap} | ${v.reContact - v.reOverlap} | ${v.eligible} | ${v.late} | ${f1(v.lateGapMin)} / ${f1(v.lateGapP5)} |`);
   P(`\n## Front-pad fallback by shot (human / AI, ${shape})\n\n| Shot | Human: front pad of clean | AI |\n|---|---|---|`);
   for (const k of Object.keys(decisions.user.shot)) P(`| ${k} | ${decisions.user.shot[k].frontPad} of ${decisions.user.shot[k].clean} (${f1(decisions.user.shot[k].frontPadPct)} %) | ${decisions.cpu?.shot[k] ? `${decisions.cpu.shot[k].frontPad} of ${decisions.cpu.shot[k].clean} (${f1(decisions.cpu.shot[k].frontPadPct)} %)` : '–'} |`);
+  // P3D-D2: the speeds at the sim's contact, eligible physical hits
+  const t3 = x => `${f1(x.p10)} / ${f1(x.p50)} / ${f1(x.p90)}`, r3 = x => `${f3(x.p10)} / ${f3(x.p50)} / ${f3(x.p90)}`;
+  P(`\n## Speeds at contact (${shape}, eligible physical hits, m/s)\n\nMiddle: the aimed bat middle at the sim's contact (what a speed intent sets); ÷ own: that over the stroke's own speed (ContactIntent.nominalSpeed); at found: the middle at the contact BatContact found (within GATE.dtMs), ÷ own. Contact: the bat at the contact point, and its normal part. Relative: the ball against the bat there; approach: its normal part (−vn). p10 / p50 / p90 where three.\n\n| Set | Timing | Eligible | Middle | ÷ own | At found ÷ own | Contact | Contact normal p50 | Relative p50 | Approach p50 | Launch | Elevation p50 | Direction p50 |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|`);
+  for (const [set, D] of [['human', decisions.user], ['AI', decisions.cpu]]) {
+    if (!D) continue;
+    for (const k of [...TIMINGS, 'all']) {
+      const x = k === 'all' ? D.all : D.timing[k];
+      if (!x) continue;
+      const v = x.speeds;
+      P(`| ${set} | ${k} | ${x.eligible} | ${t3(v.mid)} | ${r3(v.midRatio)} | ${r3(v.midCRatio)} | ${t3(v.bat)} | ${f1(v.batN)} | ${f1(v.rel)} | ${f1(v.approach)} | ${t3(v.launch)} | ${f1(v.elev)} | ${f1(v.dir)} |`);
+    }
+  }
+  P(`\n### By shot and timing (${shape}, human, eligible): middle p50 / launch p50 (m/s)\n\n| Shot | ${TIMINGS.join(' | ')} |\n|---|${TIMINGS.map(() => '---').join('|')}|`);
+  for (const shot of Object.keys(decisions.user.shot)) {
+    const cell = t => { const x = decisions.user.shotTiming[`${shot} ${t}`]; return x && x.speeds.mid.n ? `${f1(x.speeds.mid.p50)} / ${f1(x.speeds.launch.p50)} (${x.eligible})` : '–'; };
+    P(`| ${shot} | ${TIMINGS.map(cell).join(' | ')} |`);
+  }
+  if (decisions.cpu) {
+    P(`\n### By shot and timing (${shape}, AI, eligible): middle p50 / launch p50 (m/s)\n\n| Shot | ${TIMINGS.join(' | ')} |\n|---|${TIMINGS.map(() => '---').join('|')}|`);
+    const st = decisions.cpu.shotTiming;
+    for (const shot of Object.keys(decisions.cpu.shot)) {
+      const cell = t => { const x = st[`${shot} ${t}`]; return x && x.speeds.mid.n ? `${f1(x.speeds.mid.p50)} / ${f1(x.speeds.launch.p50)} (${x.eligible})` : '–'; };
+      P(`| ${shot} | ${TIMINGS.map(cell).join(' | ')} |`);
+    }
+  }
+  const SI = A[shape].speedIntent;
+  if (SI.user.all.asked || SI.cpu.all.asked) {
+    const whyTxt = w => Object.entries(w).map(([k, n]) => `${k} ${n}`).join(', ') || '–';
+    P(`\n### The speed intent (${shape}, every planned hit, clean or edged)\n\nAimed middle ÷ asked at contact: before the rescale (the aim's own effect) and after it (reached ones), p10 / p50 / p90.\n\n| Set | Asked | Reached | Not reached (why) | Before | After |\n|---|---|---|---|---|---|`);
+    const t3r = x => `${f3(x.p10)} / ${f3(x.p50)} / ${f3(x.p90)}`;
+    for (const [set, R] of [['human', SI.user.all], ['AI', SI.cpu.all]]) if (R.asked) P(`| ${set} | ${R.asked} | ${R.reached} | ${whyTxt(R.why)} | ${t3r(R.before)} | ${t3r(R.after)} |`);
+    const miss = [...Object.entries(SI.user.shotTiming).map(([k, R]) => ['human', k, R]), ...Object.entries(SI.cpu.shotTiming).map(([k, R]) => ['AI', k, R])].filter(([, , R]) => R.reached < R.asked);
+    P(`\nShot and timing groups with a speed not reached: ${miss.length ? miss.map(([set, k, R]) => `${set} ${k} ${R.asked - R.reached} of ${R.asked} (${whyTxt(R.why)})`).join('; ') : 'none'}.`);
+  }
   P(`\n## 30 / 144 Hz against 60 Hz (${shape})\n\n\`\`\`json\n` + JSON.stringify(fps) + '\n```');
 }

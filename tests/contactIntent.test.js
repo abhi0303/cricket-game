@@ -253,10 +253,11 @@ test('an intent reaches the swing: its phase, speed, yaw and twist each met at t
   }
   // a straight bat met past the bottom of its arc sends the ball higher, short of it lower (E1)
   assert.ok(run({ phase: 0.004 }).d.launch.elev > base.d.launch.elev && run({ phase: -0.004 }).d.launch.elev < base.d.launch.elev);
-  // the speed: slower bat, slower ball
+  // the speed: slower bat, slower ball (P3D-D2: the aimed middle at contact at that speed; tests/aimedSpeed.test.js)
   const slow = run({ speed: 16 });
   ok(slow, 'speed');
-  assert.equal(slow.d.spec.retime.V, 16 / slow.d.spec.scale);
+  assert.equal(slow.d.speed.requested, 16);
+  assert.ok(slow.d.speed.reached && Math.abs(slow.d.speed.aimed / 16 - 1) <= 0.01, JSON.stringify(slow.d.speed));
   assert.ok(slow.d.launch.speed < base.d.launch.speed);
   // the yaw, about the stance or an axis off it: drawn (the view's aim carries it), met, the ball sent further off
   for (const pivot of [null, [0.3, 0.1]]) {
@@ -306,10 +307,12 @@ test('planAim with the intent\'s options at their defaults is P3C\'s aim', () =>
   }
 });
 
-test('nothing in the game makes an intent: the view\'s launcher is built without one, legacy stays the default', () => {
+test('the game makes one intent only, in physical mode: the view\'s launcher asks for its strokes\' own speeds; legacy stays the default', () => {
+  // P3D-D2: MatchView's physical launcher is built with GAME_INTENT (every hit at its stroke's own speed), nothing else
   const view = readFileSync(new URL('../src/scene/MatchView.js', import.meta.url), 'utf8');
   const built = view.match(/new PL\.PhysicalLaunch\(([^)]*)\)/g);
-  assert.ok(built?.length === 1 && !/intent/.test(built[0]), String(built));
+  assert.ok(built?.length === 1 && /intent: PL\.GAME_INTENT \}/.test(built[0]), String(built));
+  assert.ok(/mode === 'physical' \? import\('\.\.\/game\/PhysicalLaunch\.js'\)/.test(view), 'the launcher is loaded in physical mode only');
   const src = ['DeliverySim', 'MatchSim', 'ContactMode', 'ContactShadow', 'GameManager', 'MatchController', 'NetsController'].map(n => readFileSync(new URL(`../src/game/${n}.js`, import.meta.url), 'utf8')).join('\n');
   assert.ok(!/ContactIntent|intent\s*:/.test(src), 'no intent anywhere the game builds or runs a launcher');
   // a delivery without a launcher has no physical state at all (legacy, the default)

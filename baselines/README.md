@@ -1052,11 +1052,11 @@ Launcher options for comparisons: `{retime:false, faces:false}` (P3B), `{faces:f
 7. **Lofted and sweep launches are hot:** lofted mean 34.1 m/s (legacy 27.8), sweep 29.6 (legacy 21.9).
 8. The physical-mode clips and the re-timing are physical-only; using them in legacy would need approval.
 
-## P3D: D0 measurement tooling and D1 contact-intent plumbing
+## P3D: D0 measurement tooling, D1 contact-intent plumbing, D2 aimed speed
 
-Approved on 2027-01-01: D0 and D1 only. Neither changes the game. D2 to D6 (aimed speed, faces, per-shot speeds, the
-timing model, stick levers) have not been started and need review first. The decisions from the P3D review that the
-later steps must follow:
+Approved on 2027-01-01: D0 and D1, which change nothing in the game, then D2 (aimed speed), which changes only the
+experimental physical mode (`?batcontact=physical`). D3 to D6 (faces, per-shot speeds, the timing model, stick levers)
+have not been started and need review first. The decisions from the P3D review that the later steps must follow:
 
 - **Cross-bat timing direction.** Pull and hook take the direction the swing itself gives. Met early, the bat is
   further round its arc and the ball goes finer. This is the opposite of legacy, and it is intentional: legacy's
@@ -1108,14 +1108,15 @@ or absent means P3C's behaviour:
 | Field | Reaches | What it does |
 |---|---|---|
 | `phase` (s, ±0.05) | `SwingTiming.planTiming` (`R.phase`); `ContactAim.planAim` / `BatSweep.solveAim` (`ct`, `at`) | The stroke's contact key is reached `phase` before the sim's contact. Above 0, the ball is met past the key; below 0, short of it. The sim's contact time is unchanged, and the aim is at full strength at contact. It applies only to re-timed swings |
-| `speed` (m/s, 1 to 45) | `planTiming` | The bat's middle speed at the key, instead of the stroke's own (22 × power) |
+| `speed` (m/s, 1 to 45) | `planTiming` | D1: the bat's middle speed at the key, instead of the stroke's own (22 × power). D2 changed this to the aimed middle's speed at contact (see D2 below) |
 | `yaw` (rad, ±π/3), `pivot` ([x, z]) | `SwingAim.yawBat` in `aimBat`; `BatSweep.reachSphere`; `MatchView.aimStrikerShot` | The swing turned about a vertical axis, positive towards the off side, faded in and out with the aim. The view draws the same aim |
 | `twist` (rad, ±π/3) | `planAim` (`twist0`) | The face angle that the calibrated aim's correction starts from |
 
 - `PhysicalLaunch({ intent })` takes a function `(sim, P) → intent`. When an intent asks for nothing (none, `{}`, or
   all zeros), the decision is P3C's bit for bit and has no `intent` key. An invalid intent is turned away with
   `bad intent: …`: the view aims the shot itself and the legacy launch stands.
-- Nothing in the game makes an intent, and MatchView builds its launcher without one. This is checked by a test.
+- In D1 nothing in the game made an intent, and MatchView built its launcher without one. Since D2, physical mode's
+  launcher has one (`GAME_INTENT`, below); legacy, shadow and sync modes still build no launcher.
 - At small values the plumbing works end to end, tested on one straight drive:
 
   | Intent | Launch change |
@@ -1126,6 +1127,7 @@ or absent means P3C's behaviour:
   | `speed` 18 m/s | launch speed 30.6 → 28.2 m/s |
 
   In every case the contact stays within the gate. These figures show the plumbing works; they are not a calibration.
+  (They use D1's meaning of `speed`.)
 
 ### Checks (D1)
 
@@ -1160,3 +1162,225 @@ order, steps) is the same, and the records, rounded to 1e-6, are identical. The 
     passes natively, as on every earlier deploy.
 
 The P0 fingerprints were never affected: their records are rounded before hashing.
+
+### D2: the aimed speed (`PhysicalLaunch.plan`, `ContactIntent.nominalSpeedIntent`)
+
+Approved and done on 2027-01-01. D2 changes only physical mode's swing speed. Legacy stays the default, and nothing
+outside `?batcontact=physical` changes.
+
+**What the speed intent is.** `speed` (m/s, at the player's size) is the speed of the bat's middle at the sim's
+contact time, on the swing as drawn:
+- The middle is `BatGeometry.SWEET`, 0.62 m down the blade from the top of the handle. It is the point the re-timing
+  follows.
+- The swing as drawn is the re-timed clip plus the aim that brings the middle to the ball, with the aim's face twist
+  and fade. It is the same swing BatContact searches and the view draws.
+
+P3C's re-timing plans the speed of the un-aimed middle at the contact key. The aim then changes it. Its fade and its
+reach fit move with clip time, so the change is roughly a fixed share of the speed: early hits came out slower and
+late ones faster (effect E7 in the plan). Measured on P3C's swing, human grid, model bat, aimed middle ÷ the stroke's
+own speed at contact (p10 / p50 / p90):
+
+| Timing | Early | Good | Perfect | Late |
+|---|---|---|---|---|
+| P3C | 0.820 / 0.886 / 0.992 | 0.843 / 0.950 / 1.153 | 0.910 / 0.986 / 1.203 | 0.849 / 1.059 / 1.203 |
+
+**The formula.** S₀ is the speed asked for (m/s). t_c is the sim's contact time (s). m(t) is the aimed middle's
+position (m, delivery frame).
+
+1. Re-time for S₀ (`planTiming(…, { speed: S₀ })`, root units per second V = S₀ / scale) and aim (`planAim`).
+2. Measure a₁ = |m(t_c + h) − m(t_c − h)| / 2h, with h = 1e-5 s (`SPEED_FIT.h`, BatContact's own step for the bat's
+   velocity at contact). This is `PhysicalLaunch.middleSpeed`.
+3. If the swing is time-limited (`R.vc > R.V`), keep it. The ball is met so late that even the slowest swing the time
+   allows is faster than S₀ (P3C's late swing). Reason: `time`.
+4. Otherwise re-time once for S₁ = clamp(S₀² / a₁, 1, 45) m/s (`INTENT_LIMITS.speed`, from D1), aim again, and
+   measure a₂ the same way. If the aim's change is a share k of the speed (a = k·S), then a₂ = k·S₀/k = S₀.
+5. Keep the second swing unless a₂ is further from S₀ than a₁, or the second swing can't be aimed; then keep the
+   first. This matters for a few cuts and flicks, where the aim's change is not a share of the speed: one cut went
+   from 0.56 × S₀ to 1.77 × S₀ after the rescale.
+6. The speed counts as reached when |aimed / S₀ − 1| ≤ 1 % (`SPEED_FIT.tol`: the re-timing's own stated accuracy,
+   `RETIME.step`). Otherwise the reason is one of:
+   - `limit`: S₁ was clamped;
+   - `time`: the swing kept is time-limited;
+   - `residual`: still more than 1 % off;
+   - `no aim`: the second swing couldn't be aimed.
+
+`decision.speed` records `{ requested, aimed0, planned, aimed, reached, why }`. No calibration variable was added:
+- h and tol are existing values named in one place;
+- tol only labels a speed reached or not and changes no swing;
+- the speed asked in the game is P3C's own.
+
+Caps are unchanged: BatImpact still turns a launch over 45 m/s back to legacy (`impact: too fast`).
+
+**The game's intent.** `GAME_INTENT` (`nominalSpeedIntent`) asks every clean or edged hit of a re-timed stroke for its
+stroke's own speed: 22 × the shot's power (straight drive 20.24, lofted 25.08, sweep 16.28 m/s …). That is the speed P3C
+plans for. It sets no phase, turn, pivot or twist. A miss, a leave or a block asks for nothing. MatchView builds its
+launcher with it only in physical mode.
+
+**Results** (full sets, Node v24.19.0; P3C is `--intent none` with the D2 code, and the tools reproduce D0's numbers
+exactly):
+
+Outcomes, legacy → physical. Human is paired; AI is unpaired. Intervals are 95 %:
+
+| Set | Bat | Runs/ball legacy | P3C | D2 | D2 − legacy [95 %] | D2 / legacy [95 %] | Boundary % legacy / P3C / D2 |
+|---|---|---|---|---|---|---|---|
+| Human, boundaries only | model | 0.447 | 0.575 | 0.617 | 0.170 [0.141, 0.199] | 1.380 [1.309, 1.460] | 10.2 / 12.7 / 13.1 |
+| Human, boundaries only | built-in | 0.447 | 0.573 | 0.601 | 0.154 [0.125, 0.183] | 1.345 [1.274, 1.423] | 10.2 / 12.8 / 12.9 |
+| Human, AI running | model | 0.628 | 0.751 | 0.795 | 0.168 [0.142, 0.194] | 1.267 [1.223, 1.313] | 10.2 / 12.6 / 13.1 |
+| Human, AI running | built-in | 0.628 | 0.734 | 0.761 | 0.133 [0.107, 0.159] | 1.211 [1.167, 1.256] | 10.2 / 12.8 / 12.9 |
+| AI | model | 1.106 | 1.175 | 1.247 | 0.141 [0.109, 0.175] | 1.128 [1.097, 1.160] | 13.3 / 14.4 / 16.4 |
+| AI | built-in | 1.106 | 1.115 | 1.260 | 0.154 [0.120, 0.186] | 1.139 [1.107, 1.171] | 13.3 / 14.2 / 17.7 |
+
+Physical scoring rises. As agreed, no run rate or boundary share is forced towards legacy.
+
+Speeds at contact on eligible physical hits, P3C → D2 (m/s). "÷ own" is the aimed middle over the stroke's own speed,
+p10 / p50 / p90. "At found" is the middle at the contact BatContact found, over the stroke's own speed, D2 only.
+"Contact" is the bat's speed at the contact point. "Relative" is the ball's speed against the bat there:
+
+| Bat | Set | Timing | ÷ own P3C | ÷ own D2 | At found D2 | Contact p50 | Relative p50 | Launch p50 | Elevation p50 (°) | Direction p50 (°) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| model | human | early | 0.820 / 0.886 / 0.992 | 1.000 / 1.000 / 1.000 | 0.999 / 1.002 / 1.004 | 18.7 → 20.8 | 40.0 → 42.5 | 27.8 → 30.6 | 4.8 → 4.5 | 1.0 → 0.9 |
+| model | human | good | 0.843 / 0.950 / 1.153 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.004 | 20.6 → 20.7 | 40.2 → 42.3 | 30.6 → 30.9 | 4.0 → 4.0 | 1.0 → 1.0 |
+| model | human | perfect | 0.910 / 0.986 / 1.203 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.003 | 20.0 → 20.4 | 40.9 → 42.1 | 30.2 → 30.9 | 3.4 → 3.4 | 1.4 → 1.3 |
+| model | human | late | 0.849 / 1.059 / 1.203 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.003 | 21.3 → 20.2 | 39.3 → 38.3 | 31.1 → 29.7 | 3.1 → 3.2 | 2.8 → 2.5 |
+| model | AI | early | 0.736 / 0.870 / 0.992 | 1.000 / 1.000 / 1.000 | 0.999 / 1.003 / 1.004 | 18.0 → 20.7 | 43.8 → 47.4 | 28.7 → 30.9 | 4.3 → 3.9 | 3.7 → 5.0 |
+| model | AI | good | 0.801 / 0.986 / 1.078 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.003 | 19.2 → 20.6 | 44.5 → 46.6 | 29.8 → 30.5 | 2.3 → 2.5 | 5.8 → 5.7 |
+| model | AI | perfect | 0.787 / 0.990 / 1.034 | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.003 | 19.5 → 20.3 | 44.6 → 45.5 | 29.5 → 30.2 | 1.6 → 1.9 | 6.6 → 6.7 |
+| model | AI | late | 0.840 / 0.997 / 1.082 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.002 | 20.9 → 20.3 | 46.8 → 47.5 | 30.9 → 31.0 | 1.6 → 2.0 | 5.0 → 6.1 |
+| built-in | human | early | 0.832 / 0.890 / 0.992 | 1.000 / 1.000 / 1.000 | 0.999 / 1.003 / 1.005 | 18.8 → 20.8 | 39.8 → 42.2 | 27.9 → 30.4 | 3.7 → 3.4 | 1.6 → 1.6 |
+| built-in | human | good | 0.851 / 0.954 / 1.153 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.004 | 20.2 → 20.7 | 40.1 → 42.1 | 30.6 → 30.8 | 3.0 → 2.9 | 1.6 → 1.6 |
+| built-in | human | perfect | 0.917 / 0.990 / 1.203 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.003 | 20.3 → 20.4 | 41.1 → 42.0 | 30.4 → 30.9 | 2.7 → 2.8 | 1.6 → 1.6 |
+| built-in | human | late | 0.841 / 1.068 / 1.203 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.003 | 21.1 → 20.3 | 39.6 → 38.5 | 31.0 → 29.7 | 2.2 → 2.5 | 2.9 → 2.7 |
+| built-in | AI | early | 0.727 / 0.877 / 0.992 | 1.000 / 1.000 / 1.000 | 0.999 / 1.003 / 1.004 | 18.0 → 20.8 | 43.9 → 47.4 | 28.8 → 31.0 | 3.2 → 2.8 | 4.1 → 4.6 |
+| built-in | AI | good | 0.803 / 0.986 / 1.078 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.004 | 19.0 → 20.6 | 44.3 → 46.1 | 29.5 → 30.6 | 1.7 → 1.9 | 6.2 → 5.8 |
+| built-in | AI | perfect | 0.843 / 0.991 / 1.057 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.003 | 19.6 → 20.3 | 44.5 → 45.2 | 29.5 → 30.1 | 1.2 → 1.2 | 6.5 → 6.6 |
+| built-in | AI | late | 0.838 / 1.009 / 1.082 | 1.000 / 1.000 / 1.000 | 0.999 / 1.000 / 1.002 | 21.1 → 20.3 | 47.8 → 47.3 | 31.5 → 31.1 | 1.3 → 1.5 | 5.6 → 6.1 |
+
+By shot, human, model bat, eligible hits. Aimed middle p50 and launch p50 for early / perfect / late, P3C → D2 (m/s).
+The built-in bat and the AI show the same pattern (`cleanHit.mjs`):
+
+| Shot | Own speed | Middle P3C | Middle D2 | Launch P3C | Launch D2 |
+|---|---|---|---|---|---|
+| lofted | 25.1 | 23.0 / 24.1 / 21.3 | 25.1 / 25.1 / 25.1 | 33.2 / 34.5 / 32.6 | 35.8 / 35.7 / 35.6 |
+| straightDrive | 20.2 | 17.3 / 19.7 / 21.8 | 20.2 / 20.2 / 20.2 | 26.4 / 28.9 / 31.5 | 29.7 / 29.7 / 29.8 |
+| coverDrive | 20.2 | 18.4 / 19.7 / 22.1 | 20.2 / 20.2 / 20.2 | 27.4 / 29.6 / 31.3 | 29.4 / 29.3 / 29.3 |
+| flick | 18.5 | 14.8 / 18.6 / 19.9 | 18.5 / 18.5 / 18.5 | 31.6 / 33.1 / 35.8 | 34.4 / 33.5 / 34.7 |
+| punch | 17.6 | 14.8 / 17.6 / 17.6 | 17.6 / 17.6 / 17.6 | 23.5 / 27.0 / 26.9 | 26.5 / 27.1 / 27.2 |
+| sweep | 16.3 | 15.0 / 19.6 / 19.6 | 16.3 / 16.3 / 16.3 | 26.4 / 29.7 / 29.7 | 27.0 / 27.4 / 26.6 |
+| cut | 19.4 | 16.1 / 19.1 / 19.1 | 19.4 / 19.4 / 19.4 | 30.7 / 33.5 / 33.6 | 33.5 / 33.7 / 33.9 |
+| pull | 21.1 | 21.0 / 21.0 / 21.0 | 21.1 / 21.1 / 21.1 | 29.4 / 29.4 / 29.4 | 29.6 / 29.7 / 29.6 |
+| hook | 21.6 | 21.4 / 21.4 / 21.4 | 21.6 / 21.6 / 21.6 | 30.8 / 30.7 / 30.8 | 31.0 / 31.0 / 31.0 |
+
+The aim had been speeding the sweep up by 20 % at contact. At its own speed it now launches slower (boundaries off
+the physical sweep: 1.3 % → 0 %), and the lofted drive launches faster. Physically launched balls by shot, launch speed
+median and boundary %, P3C → D2 (human, model):
+
+| | lofted | sweep | straightDrive | coverDrive | punch | flick | pull | cut | hook |
+|---|---|---|---|---|---|---|---|---|---|
+| Speed median | 34.0 → 35.8 | 29.6 → 27.0 | 28.6 → 29.7 | 29.8 → 29.3 | 26.9 → 27.0 | 32.5 → 34.6 | 29.4 → 29.6 | 33.5 → 33.7 | 30.7 → 31.0 |
+| Boundary % | 97.8 → 99.7 | 1.3 → 0.0 | 19.5 → 10.5 | 85.1 → 90.4 | 45.6 → 56.1 | 84.1 → 84.1 | 0.0 → 23.1 | 13.6 → 50.0 | 0.0 → 25.0 |
+
+Timing (timing sweep, 9,300 balls per bat). Launch speed over the same ball played on time, and the aimed middle
+over on time, P3C → D2:
+
+| Bat | Early: launch / middle | Good | Perfect | Late: launch / middle |
+|---|---|---|---|---|
+| model | 0.94 / 0.90 → 1.00 / 1.00 | 1.00 / 0.98 → 1.00 / 1.00 | 1.00 → 1.00 | 1.06 / 1.09 → 1.00 / 1.00 |
+| built-in | 0.93 / 0.90 → 1.00 / 1.00 | 1.00 / 0.98 → 1.00 / 1.00 | 1.00 → 1.00 | 1.05 / 1.07 → 1.00 / 1.00 |
+
+A mistimed clean hit now leaves exactly as fast as the same ball met on time. Legacy gives 0.54 early and 0.53 late.
+The aim no longer adds a timing effect, and the physical timing model is D5's job.
+
+Human runs per ball by timing (paired, boundaries only, model bat), legacy / P3C / D2:
+- perfect: 1.196 / 1.139 / 1.196;
+- good: 0.383 / 0.729 / 0.781;
+- early: 0.000 / 0.411 / 0.567;
+- late: 0.000 / 0.322 / 0.294.
+
+The stick sweep is unchanged: the physical launch direction still doesn't follow the stick (slope 0.00).
+
+**The speed asked, from 1 to 45 m/s** (`speedSweep.mjs`): the human grid's attacking shots, 459 hits per speed, model
+bat. The built-in bat is within 1 point:
+
+| Asked (m/s) | Reached % | Not reached | Aimed p50 | Launch p10 / p50 / p90 (max) | Too fast (legacy launch) |
+|---|---|---|---|---|---|
+| own (16.3–25.1) | 100 | – | 20.2 | 26.8 / 30.5 / 35.8 (37.6) | 0 |
+| 1 | 0 | time 459 | 5.8 | 12.1 / 16.4 / 24.6 (28.8) | 0 |
+| 8 | 83.9 | time 74 | 8.0 | 15.4 / 18.1 / 26.7 (28.8) | 0 |
+| 12, 16, 20, 24, 28 | 100 | – | = asked | 21.6, 25.9, 30.1, 34.3, 38.5 (p50; max 44.6 at 28) | 0 |
+| 32 | 99.6 | limit 2 | 32.0 | 40.6 / 42.6 / 43.7 (44.6) | 23 |
+| 38 | 90.8 | limit 42 | 38.0 | 43.2 / 44.1 / 44.1 (44.1) | 202 |
+| 45 | 51.2 | limit 224 | 44.6 | 43.2 / 44.1 / 44.1 (44.1) | 203 |
+
+- At every speed, the reached hits' aimed middle is within 1 % of the speed asked (`SPEED_FIT.tol`).
+- Too slow to reach: no swing gets down to 1 m/s. The slowest is about 4–11 m/s, depending on how late the ball is
+  met.
+- Too slow late: 8 m/s is reached on only 18.8 % of late hits, against 87.5–100 % at other timings. 12 m/s is
+  reached everywhere. Per shot, the lowest speed reached on the worst ball is 12 m/s, for late hits.
+- Too fast: 45 m/s is reached on 14.1 % of early hits and 85.9 % of late ones, because the aim speeds late swings up.
+  Per shot, the highest speed reached on the worst ball is 28 m/s (the late cut), otherwise 32–45.
+- Past BatImpact's cap: above about 32 m/s the launch passes 45 m/s and falls back to legacy. No launch exceeds the
+  cap.
+
+**Not reached in the game** (`GAME_INTENT`, full sets):
+- Human: 2,534 of 2,534 on each bat.
+- AI: 9,151 of 9,158 (model) and 10,555 of 10,567 (built-in).
+  - `time`: 4 and 7 balls, all played at least 0.15 s late. The slowest swing left is 1.01–1.26 × the stroke's speed.
+  - `residual`: 3 and 5 balls. Cuts at 0.56–1.18 × and flicks at 0.98–0.99 ×. Two of the cuts kept the first swing.
+- Reached hits are within 0.89 % of the speed asked (max).
+
+**The contact found versus the contact aimed.** The speed is met at the sim's contact time. BatContact finds the
+contact within `GATE.dtMs` of it, and there the middle's speed can differ:
+- Reached hits on the human grid: 0.985–1.043 × the speed asked.
+- AI: 0.987–1.131 ×. Pulls reach up to 1.10 ×, because the pull's middle gains about 4 m/s in the millisecond after
+  contact; one flick reaches 1.13 ×. About 0.5–0.8 % of AI hits are more than 2 % over, and none are more than 2 %
+  under.
+- P3C's swing also has a velocity step of about 1 % at the contact instant, where the re-timing's two pieces meet.
+  The central difference takes the mean of both sides.
+
+**What changes, ball by ball.** Human grid, 7,020 balls per bat:
+- Every one of the 2,534 planned hits has a new decision.
+- The record up to the launch is legacy's on every ball: no outcome, shot or timing changes.
+- The fallback reason changed on 10 balls per bat, all from the swing's new timing. 6 are newly turned back (bat
+  re-contact or pad after impact), 1 (model) and 3 (built-in) are newly launched, and the rest moved between
+  fallbacks. On the guard sweep it changed on 0 balls (model) and 1 (built-in).
+- The AI matches play out differently once their launches differ: 15,493 balls (model) and 16,825 (built-in),
+  against P3C's 16,667 and 18,018.
+
+### Checks (D2)
+
+- Tests: 347/347 on Node 24 (v24.19.0) and on Node 20 (v20.18.2).
+  - `tests/aimedSpeed.test.js` (13 tests) covers the nominal speed in every timing class on both bats, measured again
+    independently; the first swing being P3C's; the minimum (1 m/s, `time`); the maximum (45 m/s, `limit`, reached,
+    too fast → legacy); unreachable (8 m/s late, `time`); 12–28 m/s reached with the launch rising; the first swing
+    kept; every fallback with the game's intent; bad intents; the P3B swing ignoring the speed; a speed-free intent;
+    and 30 / 60 / 144 Hz.
+  - `tests/contactIntent.test.js` is updated for D2's meaning of `speed`. It also checks that MatchView builds exactly
+    one launcher, with `GAME_INTENT`, only in physical mode, and that no other game file makes an intent.
+- On linux/amd64 with Node v20.20.2 (the deploy's platform, in Docker):
+  - the intent, equivalence, launch and D2 tests pass, 43/43;
+  - the full suite passes 346/347. The one failure is the contact-search timing test under emulation, as in D1.
+- P0 fingerprints: 7/7 the same.
+- `tests/p3cEquivalence.test.js` passes against the unchanged P3C fixture, with no intent and with intents that ask
+  for nothing.
+- `decisionDump.mjs --intent none` is byte-identical to the dumps written from P3C's code: 99,958 lines, 11,312 (P3B
+  launcher) and 11,079 (P3C-1 launcher). With `--intent none`, the D0 tools reproduce every D0 value: `cleanHit`
+  11,444 values with each kind of running, `timingSweep` 4,874, `stickSweep` 1,339.
+- `comparePoses.mjs`, D1 (18a3815) against D2:
+  - legacy: 282/282 identical, 66,421,834 values;
+  - both sides `?batcontact=shadow`, live: 26/26 identical;
+  - both sides `?batcontact=sync`, live: 26/26 identical.
+
+  The live match runs 7,183,522 values, against 7,190,718 in D1's session. Each run builds its match from the state the
+  new build saves on its first boot, and both sides get the same state. The apply and play parts have the same
+  59,238,312 values as before.
+- Physical mode, both sides `?batcontact=physical`: 10/26 deliveries identical, as expected. The swing and the flight
+  change from ball 2 onwards, and since the live match is one continuous match, the later deliveries differ too.
+- 30 / 60 / 144 Hz with the game's intent, quick human grid: every reason, eligibility, outcome and speed result is the
+  same.
+  - Launch velocities agree to 1e-9 except on balls where the press or the guard's crease shuffle lands on a different
+    frame, which moves the swing's start (−3.9 ms at 144 Hz). The largest difference is 0.012 m/s; P3C's own is
+    0.033 m/s.
+  - On 2 of these balls the measured speeds differ in the 6th digit. Both are still reached.
+- Cost: `plan()` takes 1.04 ms p50 and 1.55 ms p95, against P3C's 0.93 and 1.44 (model bat). It runs once per shot,
+  not per frame.
+- Legacy is still the default (`contactMode('')`). D2 adds no query flag, control, UI or default.
