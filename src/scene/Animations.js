@@ -91,18 +91,42 @@ function flatten(p) {
   for (const [k, n] of FLAT_OPT) for (let i = 0; i < n; i++) a.push(p[k] ? (p[k][i] ?? 0) : 0);
   return a;
 }
+// A spline clip's sample is written into arrays of out's own that the sampler made for it the first time and keeps
+// while out still holds them (a pose that copyPose fills keeps them; one blendPose or another clip gave new arrays
+// gets new ones), so sampling strokes again and again into the same pose (BatSweep, PlayerModel.play) allocates
+// nothing. The values are those the sampler always gave, as fresh arrays.
+const OWNED = new WeakMap();   // out -> { channel: the array (or bat) the sampler put there }
+const FLAT_JOINTS = JOINTS.length;
+function ownArray(o, out, k, n) {
+  const a = o[k];
+  if (a && out[k] === a) return a;
+  return (out[k] = o[k] = n === 3 ? [0, 0, 0] : [0, 0, 0, 0, 0]);
+}
+function put(a, i, f, n) { for (let c = 0; c < n; c++) f[c] = a[i + c]; }
 function unflatten(a, out, like) {
+  let o = OWNED.get(out);
+  if (!o) OWNED.set(out, (o = {}));
   let i = 0;
-  const take = n => a.slice(i, (i += n));
-  for (const j of JOINTS) out[j] = take(3);
-  out.root = take(3); out.rootRot = take(3); out.legIK = take(1)[0];
-  const H = take(3), T = take(3), F = take(3);
-  out.bat = like.bat ? { H, T, F } : null;
-  for (const [k, n] of FLAT_OPT) { const v = take(n); out[k] = like[k] ? v : null; }
-  for (const k of ['ftL', 'ftR']) {
-    if (!out[k]) continue;
-    out[k][3] = Math.max(0, out[k][3]);   // spline overshoot: heels can't go below the sole, feet below the grass
-    if (out[k][4] > 1e-4) out[k][4] = Math.max(0, out[k][4]); else out[k].length = 4;
+  for (let j = 0; j < FLAT_JOINTS; j++, i += 3) put(a, i, ownArray(o, out, JOINTS[j], 3), 3);
+  put(a, i, ownArray(o, out, 'root', 3), 3); i += 3;
+  put(a, i, ownArray(o, out, 'rootRot', 3), 3); i += 3;
+  out.legIK = a[i++];
+  if (like.bat) {
+    const bat = o.bat && out.bat === o.bat ? o.bat : (out.bat = o.bat = { H: [0, 0, 0], T: [0, 0, 0], F: [0, 0, 0] });
+    put(a, i, bat.H, 3); put(a, i + 3, bat.T, 3); put(a, i + 6, bat.F, 3);
+  } else out.bat = null;
+  i += 9;
+  for (let q = 0; q < FLAT_OPT.length; q++) {
+    const k = FLAT_OPT[q][0], n = FLAT_OPT[q][1];
+    if (like[k]) {
+      const f = ownArray(o, out, k, n);
+      put(a, i, f, n);
+      if (n === 5) {
+        f[3] = Math.max(0, f[3]);   // spline overshoot: heels can't go below the sole, feet below the grass
+        if (f[4] > 1e-4) f[4] = Math.max(0, f[4]); else f.length = 4;
+      }
+    } else out[k] = null;
+    i += n;
   }
   out.legIK = Math.min(1, Math.max(0, out.legIK));
   out.ikL = like.ikL; out.ikR = like.ikR; out.ballHand = like.ballHand;
@@ -124,7 +148,7 @@ function keyed(dur, keys, { loop = false, basePose = base(), spline = false } = 
     }
     return [t, p];
   });
-  let flats = null, tans = null;
+  let flats = null, tans = null, vec = null;
   if (spline) {
     flats = full.map(([, p]) => flatten(p));
     tans = flats.map((f, k) => {
@@ -135,6 +159,7 @@ function keyed(dur, keys, { loop = false, basePose = base(), spline = false } = 
         ? monoTangent(flats[k - 1][c], flats[k][c], flats[k + 1][c], full[k][0] - full[k - 1][0], full[k + 1][0] - full[k][0])
         : (flats[k + 1][c] - flats[k - 1][c]) / dt);
     });
+    vec = new Float64Array(flats[0].length);   // the sample, flat (unflatten writes it into the pose)
   }
   return {
     dur, loop,
@@ -142,15 +167,15 @@ function keyed(dur, keys, { loop = false, basePose = base(), spline = false } = 
       let tt = loop ? ((t % dur) + dur) % dur : Math.min(t, dur);
       if (tt <= full[0][0]) return copyPose(out, full[0][1]);
       for (let i = 0; i < full.length - 1; i++) {
-        const [t0, p0] = full[i], [t1, p1] = full[i + 1];
+        const k0 = full[i], k1 = full[i + 1], t0 = k0[0], t1 = k1[0];
         if (tt > t1) continue;
-        const u = (tt - t0) / (t1 - t0);
+        const p0 = k0[1], p1 = k1[1], u = (tt - t0) / (t1 - t0);
         if (!spline) return blendPose(out, p0, p1, ease(u));
         const h = t1 - t0, u2 = u * u, u3 = u2 * u;
         const h00 = 2 * u3 - 3 * u2 + 1, h10 = (u3 - 2 * u2 + u) * h, h01 = -2 * u3 + 3 * u2, h11 = (u3 - u2) * h;
         const a = flats[i], b = flats[i + 1], ma = tans[i], mb = tans[i + 1];
-        const v = a.map((_, c) => h00 * a[c] + h10 * ma[c] + h01 * b[c] + h11 * mb[c]);
-        return unflatten(v, out, u < 0.5 ? p0 : p1);
+        for (let c = 0; c < a.length; c++) vec[c] = h00 * a[c] + h10 * ma[c] + h01 * b[c] + h11 * mb[c];
+        return unflatten(vec, out, u < 0.5 ? p0 : p1);
       }
       return copyPose(out, full[full.length - 1][1]);
     },
