@@ -7,7 +7,9 @@
 // played out: battingBaseline.ballRecord with the physical fields). The decision's `ms` (the time the plan took) is left
 // out, as is the record's; typed arrays (the shared clip path the re-timing carries) are written as their length and an
 // FNV-1a hash of their bytes. Numbers are written as JSON writes them (the shortest text that reads back to the same
-// double), so equal lines mean equal bits.
+// double), so equal lines mean equal bits. Compare dumps made on one machine: V8's transcendental Math functions differ
+// in their last bits between architectures (arm64 macOS and x64 Linux), and so do the launch's numbers (by up to
+// about 1e-10; every discrete result the same). tests/p3cEquivalence.test.js also checks a rounded hash for that.
 //
 //   node scripts/verify/decisionDump.mjs [--quick] [--shapes model,builtin] [--launcher '{}'] --out dump.jsonl
 //   node scripts/verify/decisionDump.mjs --compare a.jsonl b.jsonl

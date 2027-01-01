@@ -1131,7 +1131,8 @@ or absent means P3C's behaviour:
 
 - Tests: 334/334 on Node 24 (v24.19.0) and Node 20 (v20.18.2). This includes `tests/contactIntent.test.js` (14 tests)
   and `tests/p3cEquivalence.test.js`, which hashes every decision and record on a seeded grid against a fixture
-  written from the P3C code. It checks this both with no intent and with intents that ask for nothing.
+  written from the P3C code. It checks this both with no intent and with intents that ask for nothing. The check is
+  exact on the machine that wrote the fixture and rounded to 1e-6 elsewhere (see "Across machines" below).
 - P0 fingerprints: 7/7 the same.
 - `decisionDump.mjs --compare` against dumps written from the P3C code: 99,958 lines (full grids, both bats), 11,312
   (P3B launcher) and 11,079 (P3C-1 launcher). All three files are byte-identical.
@@ -1142,3 +1143,20 @@ or absent means P3C's behaviour:
   - both sides `?batcontact=sync`, live: 26/26 comparisons, 7,190,718 values;
   - both sides `?batcontact=physical`, live: 26/26 comparisons, 6,951,194 values.
 - Legacy is still the default (`contactMode('')`). D1 adds no query flag, control, UI or default.
+
+**Across machines.** The first D1 deploy failed on its tests. The fixture's exact hashes were written on arm64 macOS,
+and the deploy runs its tests on x64 Linux, where V8's transcendental Math functions (sin, cos, tan, exp, log, pow,
+atan2, acos, asin, atan) differ in their last bits; hypot, sqrt and cbrt do not. So the physical launch's numbers
+differ there too, by up to 1.03e-10 (the launch velocity, m/s). Every discrete result (reason, eligibility, zone,
+order, steps) is the same, and the records, rounded to 1e-6, are identical. The fix:
+
+- The fixture now holds two hashes per item: exact, checked only on the platform that wrote it (`exactOn`:
+  darwin-arm64), and every number rounded to 1e-6, checked everywhere.
+- Both were written again from the P3C source (bf40980). The exact hashes are unchanged.
+- Measured in a linux/amd64 Docker container with Node v20.20.2:
+  - P3C and D1 give byte-identical quick decision dumps (11,165 lines);
+  - the rounded fixture check passes for both;
+  - the suite passes except the contact-search timing test, at 8.02 ms against its 8 ms limit under emulation. It
+    passes natively, as on every earlier deploy.
+
+The P0 fingerprints were never affected: their records are rounded before hashing.
