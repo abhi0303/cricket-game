@@ -131,6 +131,7 @@ export class MatchController {
       field: field.field,
       lastSpecs: this.lastSpecs,
       unlockSpeeds: !!this.app.debugPhysics,
+      launcher: app.view?.launcher || null,   // ?batcontact=physical only (experimental): none otherwise
     });
     const sim = this.sim;
     this.userBowling = userBowling;

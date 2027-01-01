@@ -396,8 +396,10 @@ export class PlayerModel {
    * sliding. g = null stops it. Call before play(); the steps go into the pose's foot targets, so
    * replays keep them.
    */
-  setShuffle(g, time = 0, ticked = false) {
+  setShuffle(g, time = 0, ticked = false, shared = null) {
     if (g == null) { this.shuf = null; this.tick = null; return; }
+    // physical mode: the sim's own shuffle (PhysicalLaunch: it updates it, from the same guard), drawn as it stands
+    if (ticked && shared) { this.shuf = this.tick = shared; return; }
     g /= this.heightScale;
     // sync mode: the same steps on a fixed clock (CreaseShuffle), the same at any frame rate
     if (ticked) { this.shuf = (this.tick ??= new CreaseShuffle()).update(g, time); return; }

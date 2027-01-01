@@ -55,12 +55,16 @@ export class MatchView {
     // (loaded only then, so legacy batting loads none of it)
     const mode = contactMode();
     this.contactShadow = null;
-    // sync mode: the crease shuffle on a fixed clock, frozen at the shot into the track BatSweep shares (CreaseShuffle)
-    this.tickShuffle = mode === 'sync';
+    // sync and physical modes: the crease shuffle on a fixed clock, frozen at the shot into the track BatSweep shares
+    // (CreaseShuffle; in physical mode the sim's own, PhysicalLaunch)
+    this.tickShuffle = mode === 'sync' || mode === 'physical';
+    // physical mode (P3B, experimental): the launcher MatchController hands each delivery (DeliverySim.launcher)
+    this.launcher = null;
     this.contactReady = mode === 'legacy' ? Promise.resolve(null)
-      : import('../game/ContactShadow.js').then(M => {
+      : Promise.all([import('../game/ContactShadow.js'), mode === 'physical' ? import('../game/PhysicalLaunch.js') : null]).then(([M, PL]) => {
         this.contactShadow = new M.ContactShadow({ mode });
         this.contactShadow.warmMs = this.contactShadow.warm('fielder');   // every stroke's reach for the worn body, once
+        if (PL) this.launcher = new PL.PhysicalLaunch({ body: 'fielder', shape: 'model' });
         return this.contactShadow;
       });
 
@@ -192,6 +196,13 @@ export class MatchView {
     this.view.clear();
     const add = (actor, model, kind) => { model.root.visible = true; this.active.add(model); this.view.set(actor, { model, kind, clip: null, t0: 0 }); };
     for (const r of sim.runners) add(r, this.modelFor(r.player, battingTeam, 'batter', batterBody), r.id === sim.strikerP.id ? 'striker' : 'nonStriker');
+    // physical mode: the sim works the striker's swing out with the body and bat drawn at the shot (as shadowSpec)
+    if (sim.physical) {
+      sim.physical.drawn = () => {
+        const m = this.strikerModel();
+        return m ? { body: m.body ? m.bodyName : null, shape: m.bat?.children.length > 2 ? 'model' : 'builtin' } : null;
+      };
+    }
     add(sim.bowler, this.modelFor(sim.bowler.player, bowlingTeam, 'fielder', 'fielder'), 'bowler');   // the fielder model, in this team's kit
     // In the nets it's just batter and bowler: no keeper, fielders or umpires.
     if (!sim.nets) {
@@ -237,8 +248,9 @@ export class MatchView {
         // tEnd: when the eyes reach the point of contact (a leave: when the ball passes the bat)
         const tEnd = ev.shotId === 'leave' ? (sim.tBallAtBatter ?? tContact) : tContact;
         this.shotView = { clip, t0: ev.t, rate, blend, foot: ev.shotId === 'sweep' ? 'front' : ev.foot, stepOut: !!ev.stepOut, planned: !!ev.outcome, tEnd };
-        // sync mode: the feet's steps through the shot, fixed now (the guard stays where the shot was played from)
-        if (this.tickShuffle) this.strikerModel()?.freezeShuffle((BATTER_X + (sim.guard || 0)) - BATTER_X, ev.t);
+        // sync mode: the feet's steps through the shot, fixed now (the guard stays where the shot was played from); in
+        // physical mode the sim has frozen its own (the striker's feet are drawn from it)
+        if (this.tickShuffle && !sim.physical) this.strikerModel()?.freezeShuffle((BATTER_X + (sim.guard || 0)) - BATTER_X, ev.t);
         this.aimStrikerShot(clip, tContact, !!ev.stepOut, ev.outcome, rate);
         if (this.contactShadow) this.shadowBegin(ev, tContact);
         break;
@@ -303,12 +315,16 @@ export class MatchView {
     const S = this.contactShadow, m = this.strikerModel(), sv = this.shotView, res = this.sim.shotResult;
     if (!S.pending || !m || !sv) return;
     const final = this.shadowSpec(m, sv, res?.result === 'miss' && sv.clip !== 'shot_leave');
-    this.shadowHold(m, S.settle({ final, legacy: res || { result: 'none' } }));
+    const rec = S.settle({ final, legacy: res || { result: 'none' } });
+    // physical mode: what the sim's launcher decided for this shot, beside the drawn swing's own contact
+    const D = this.sim.physical?.decision;
+    if (rec && D) rec.launch = { eligible: D.eligible, why: D.why, speed: D.launch?.speed ?? null, t: D.contact?.hit ? D.contact.t : null, zone: D.contact?.zone ?? null };
+    this.shadowHold(m, rec);
   }
 
   /** Sync mode: a predicted contact outside the guards' window holds them off round it (BatGuard.guardWeights). */
   shadowHold(m, r) {
-    if (this.contactShadow.mode !== 'sync' || !r || !r.hit || r.synced) return;
+    if (this.contactShadow.mode === 'shadow' || !r || !r.hit || r.synced) return;
     m.contactHold = { clip: r.hitClip, ct: r.ct };
   }
 
@@ -341,10 +357,18 @@ export class MatchView {
     const ballAt = t => { const p = sim.plan.path.at(Math.max(0, t - sim.tRelease)).p; return m.root.worldToLocal(this.frame.localToWorld(new THREE.Vector3(p.x, p.y, p.z))); };
     const ball = ballAt(tContact);
     const k = 1 / (m.root.scale.x || 1);
+    // physical mode (P3B): the sim has aimed the swing itself (PhysicalLaunch.plan, the calibrated aim) and found the
+    // contact on it: draw exactly that aim, so the bat drawn is the one the ball met (a block, a miss: aimed below)
+    const simAim = sim.physical?.decision?.aim;
+    if (simAim && simAim.clip === clip) {
+      m.setBatAim(clip, simAim.d.slice(), { t: simAim.t, sigma: simAim.sigma });
+      if (simAim.twist) m.batAim.twist = simAim.twist;
+      return;
+    }
     // sync mode (BatContact, P3A): the swing aimed so the bat drawn meets the ball as the sim's outcome says, at its
     // contact time (ContactAim.planAim: the ball against the face or the edge, met where the bat can get to it, the
     // face turned to it if needed); a miss keeps the legacy clearance
-    const plan = outcome?.result !== 'miss' && this.contactShadow?.mode === 'sync' ? this.contactShadow.planAim(this.shadowSpec(m, this.shotView, false), outcome, sim, tContact, m) : null;
+    const plan = outcome?.result !== 'miss' && (this.contactShadow?.mode === 'sync' || this.contactShadow?.mode === 'physical') ? this.contactShadow.planAim(this.shadowSpec(m, this.shotView, false), outcome, sim, tContact, m) : null;
     if (plan) { m.aimShot(clip, ball, 0.95, plan.local, { along: plan.along, twist: plan.twist, passes: plan.passes }); return; }
     if (outcome?.result !== 'miss') {
       const off = batOffset(outcome);
@@ -467,7 +491,7 @@ export class MatchView {
   syncActor(actor, v, t, dt) {
     const p = this.actorPose(actor, v, t, _pose);
     const m = v.model;
-    m.setShuffle(p.shuffle, t, this.tickShuffle);
+    m.setShuffle(p.shuffle, t, this.tickShuffle, v.kind === 'striker' ? this.sim.physical?.shuffle : null);
     m.setGaze(p.gaze, p.gazeW);
     if (v.kind === 'umpire') m.root.visible = !this.hideUmpire;
     m.setLook(p.watch && this.lookAt ? this.lookAt : null);

@@ -442,10 +442,11 @@ test('shadow predictions are the same at 30, 60 and 144 fps (they are in sim tim
   for (const o of out) t.diagnostic(`${o.fps} fps: press ${ms(o.rel.press)} contact (legacy) ${ms(o.rel.tc)} CCD ${ms(o.rel.t)} ${o.rec.zone} pad ${ms(o.rel.pad)} framed ${ms(o.rel.framed)} ms after release`);
 });
 
-test('the flag: legacy unless ?batcontact=shadow or sync (or ?debug=batcontact); agreement is worked out from both', () => {
+test('the flag: legacy unless ?batcontact=shadow, sync or physical (or ?debug=batcontact); agreement is worked out from both', () => {
   assert.equal(contactMode(''), 'legacy');
   assert.equal(contactMode('?batcontact=shadow'), 'shadow');
   assert.equal(contactMode('?batcontact=sync&x=1'), 'sync');
+  assert.equal(contactMode('?batcontact=physical'), 'physical');   // P3B, experimental
   assert.equal(contactMode('?batcontact=on'), 'legacy');
   assert.equal(contactMode('?debug=batcontact'), 'shadow');
   const a = agreement({ result: 'clean' }, { hit: true, zone: 'middle', order: 'bat' });
