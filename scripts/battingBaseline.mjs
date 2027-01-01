@@ -169,11 +169,13 @@ export function userMatch(seed, kind) {
 }
 
 /** One human-batted ball: returns its record, or null if the shot could not be offered. inspect(sim, record), if
- * given, is called with the played-out sim (tests look at it); hz, the frame rate the sim is stepped at to the press. */
-export function userBall({ seed, kind, input, err, guard, launcher = null, inspect = null, hz = 60 }) {
+ * given, is called with the played-out sim (tests look at it); hz, the frame rate the sim is stepped at to the press;
+ * assistRunning: the game's assisted running (the AI runs for the human batter, as the setting does), so the record's
+ * runs are run as well as hit (without it fastForward runs nothing: only boundaries score). The P0 grids leave it off. */
+export function userBall({ seed, kind, input, err, guard, launcher = null, inspect = null, hz = 60, assistRunning = false }) {
   const g = userMatch(seed, kind);
   if (!g) return null;
-  const sim = buildDeliverySim(g.m, { rng: g.rng, userTeamId: g.user, launcher });
+  const sim = buildDeliverySim(g.m, { rng: g.rng, userTeamId: g.user, launcher, ...(assistRunning ? { assistRunning: true } : {}) });
   // shuffle across the crease before the run-up, at the normal guard speed
   for (let i = 0; i < 200 && Math.abs(sim.guard - guard) > 1e-12; i++) {
     const step = GUARD.speed * 0.05 * sim.scale;
