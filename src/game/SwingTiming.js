@@ -37,6 +37,8 @@ export const RETIME = {
     shot_pull: 'pull', shot_hook: 'hook', shot_lofted: 'lofted', shot_stepOut: 'lofted', shot_sweep: 'sweep',
     // physical mode's own strokes (Animations.PHYSICAL_CLIPS, P3C-2)
     shot_punchPhys: 'punch', shot_cutPhys: 'cut', shot_loftedPhys: 'lofted', shot_stepOutPhys: 'lofted', shot_sweepPhys: 'sweep',
+    // and those with their faces anchored (Animations.ANCHORED_CLIPS, P3D faces)
+    shot_coverDrivePhys: 'coverDrive', shot_flickPhys: 'flick', shot_pullPhys: 'pull',
   },
   speedPerPower: 22, alpha: 0.25, alphaMax: 0.6, tau0Max: 0.15, minFollow: 0.12, tauMax: 0.9, step: 0.0005, restSpeed: 1.5,
 };

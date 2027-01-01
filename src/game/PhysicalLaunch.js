@@ -27,7 +27,7 @@ import { solveStickYaw, turnedDirection, hipsAt, STICK_REACHED_DEG } from './Sti
 import { BATTER_X, STANCE_Z } from './ShotModel.js';
 import { simulateBattedBall } from './BallPhysics.js';
 import { playerScale, heightScaleOf } from '../scene/Rig.js';
-import { CLIPS, DEFENCE_AIM, PHYSICAL_CLIPS, CONTACT_T } from '../scene/Animations.js';
+import { CLIPS, DEFENCE_AIM, PHYSICAL_CLIPS, ANCHORED_CLIPS, CONTACT_T } from '../scene/Animations.js';
 
 /**
  * The gate: a bat and pad touch closer than tieMs is a tie; the contact must be within dtMs of the sim's contact time
@@ -58,7 +58,9 @@ export class PhysicalLaunch {
    * body: the worn body the batters wear ('fielder', or null for the built-in one); shape: the bat drawn; retime: a hit
    * (clean or edged) is swung re-timed (P3C, SwingTiming: fastest at contact, slowing after it), else at the legacy
    * clip rate (as P3B); faces: a clean hit is played with the stroke's physical-mode clip (P3C-2,
-   * Animations.PHYSICAL_CLIPS: its face at contact re-authored), else with the legacy clip.
+   * Animations.PHYSICAL_CLIPS: its face at contact re-authored), else with the legacy clip; faces: 'anchored', with
+   * Animations.ANCHORED_CLIPS (P3D faces: the cover drive, the flick and the pull too). The game's physical mode
+   * passes 'anchored'; the default here stays P3C-2's.
    * intent (P3D-D1): (sim, P) => a contact intent (ContactIntent) for the shot being planned, or null; with none, or
    * one that asks for nothing, every decision is P3C's, bit for bit. The game's physical mode passes GAME_INTENT
    * (P3D-D2); the default here stays none.
@@ -107,8 +109,10 @@ export class PhysicalLaunch {
    */
   shotSpec(sim, P, track, intent = null) {
     const sh = sim.shot, o = sh.outcome, legacy = shotClipFor(sh.shotId, sh.foot, sh.stepOut);
-    // a clean hit's stroke with its own face (Animations.PHYSICAL_CLIPS, when the launcher re-authors the faces)
-    const clip = this.faces && o?.result === 'clean' ? PHYSICAL_CLIPS[legacy] || legacy : legacy;
+    // a clean hit's stroke with its own face (Animations.PHYSICAL_CLIPS, or ANCHORED_CLIPS, when the launcher
+    // re-authors the faces)
+    const faces = this.faces === 'anchored' ? ANCHORED_CLIPS : PHYSICAL_CLIPS;
+    const clip = this.faces && o?.result === 'clean' ? faces[legacy] || legacy : legacy;
     const rate = shotRate(sh.shotId, sh.pressT, sh.contact.t), scale = playerScale(P.id, P.body);
     const hit = o?.result === 'clean' || o?.result === 'edge';
     return {

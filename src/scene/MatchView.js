@@ -3,7 +3,7 @@
 // and records frames for instant replays. It never changes the simulation.
 import * as THREE from 'three';
 import { PlayerModel } from './PlayerModel.js';
-import { CONTACT_T, RELEASE_T, TAKE_CT, TRIGGER_LEAD, BEATEN_AT, BEATEN_OF, PHYSICAL_CLIPS, copyPose, emptyPose } from './Animations.js';
+import { CONTACT_T, RELEASE_T, TAKE_CT, TRIGGER_LEAD, BEATEN_AT, BEATEN_OF, PHYSICAL_CLIPS, ANCHORED_CLIPS, copyPose, emptyPose } from './Animations.js';
 import { strikerGazeAt, gazeHold } from './Gaze.js';
 import { turnToward, shotClipTime, retimedClipTime, retimedAimTime } from './Motion.js';
 import { PITCH } from '../game/BallPhysics.js';
@@ -64,8 +64,9 @@ export class MatchView {
       : Promise.all([import('../game/ContactShadow.js'), mode === 'physical' ? import('../game/PhysicalLaunch.js') : null]).then(([M, PL]) => {
         this.contactShadow = new M.ContactShadow({ mode });
         this.contactShadow.warmMs = this.contactShadow.warm('fielder');   // every stroke's reach for the worn body, once
-        // every hit met at its stroke's own speed on the swing as drawn (P3D-D2: PhysicalLaunch.GAME_INTENT)
-        if (PL) this.launcher = new PL.PhysicalLaunch({ body: 'fielder', shape: 'model', intent: PL.GAME_INTENT });
+        // every hit met at its stroke's own speed on the swing as drawn (P3D-D2: PhysicalLaunch.GAME_INTENT); the
+        // cover drive's, flick's and pull's faces anchored (P3D faces: Animations.ANCHORED_CLIPS)
+        if (PL) this.launcher = new PL.PhysicalLaunch({ body: 'fielder', shape: 'model', intent: PL.GAME_INTENT, faces: 'anchored' });
         return this.contactShadow;
       });
 
@@ -242,10 +243,10 @@ export class MatchView {
         // and aimed at where the ball is then: a hit ball leaves from the face of the bat.
         const lead = Math.max(0.05, ev.lead || 0.14);
         const tContact = ev.tContact ?? ev.t + lead;
-        // physical mode (P3C): a clean hit's stroke as the sim plays it, with its own face (PHYSICAL_CLIPS), and its
-        // swing re-timed (SwingTiming); else the legacy clip at the clip rate
+        // physical mode (P3C): a clean hit's stroke as the sim plays it, with its own face (PHYSICAL_CLIPS, or
+        // ANCHORED_CLIPS), and its swing re-timed (SwingTiming); else the legacy clip at the clip rate
         const D = sim.physical?.decision, legacy = shotClipFor(ev.shotId, ev.foot, ev.stepOut);
-        const clip = D?.spec?.clip && D.spec.clip === PHYSICAL_CLIPS[legacy] ? D.spec.clip : legacy;
+        const clip = D?.spec?.clip && (D.spec.clip === PHYSICAL_CLIPS[legacy] || D.spec.clip === ANCHORED_CLIPS[legacy]) ? D.spec.clip : legacy;
         const rate = shotRate(ev.shotId, ev.t, tContact);
         // the blend in from the backlift finishes well before contact, however late the shot was played
         const blend = Math.min(0.18, 0.4 * (tContact - ev.t) / (sim.deliveryScale || 1));

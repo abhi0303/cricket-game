@@ -536,14 +536,17 @@ function backShot({ sweet = [-0.06, 0.72, 0.42], axis = [0.14, 1, -0.02], face =
   return withFeet(clip, backFeet(BACKFOOT.ftR, BACKFOOT.ftL, { t0 }));
 }
 
-/** Pull/hook: back and across, turn the hips, roll the bat over the ball and finish over the front shoulder. */
-function pullShot({ high = false }) {
+/**
+ * Pull/hook: back and across, turn the hips, roll the bat over the ball and finish over the front shoulder.
+ * contactBat: the bat at the contact key (the P3D anchored pull, ANCHOR_FACES), else the stroke's own.
+ */
+function pullShot({ high = false, contactBat = null }) {
   const h = high ? 0.32 : 0;
   const feet = { ftR: FT(-0.42, 0.16, 30), ftL: FT(0.06, -0.04, 45, 0.05) };
   const move = { ...BACKLIFT, ...feet, root: [-0.2, -0.04, 0.06], hips: [0, 20, 0], torso: [10, 10, 0], head: [-8, 72, -4],
     bat: BAT([-0.18, 1.35 + h * 0.5, 0.28], [0.35, -0.75, -0.55]), poleL: [1, -0.2, 0.2], poleR: [-0.6, -0.6, -0.4] };
   const contact = { ...move, ...feet, root: [-0.3, -0.05, 0.06], hips: [0, 55, 0], torso: [high ? -2 : 6, 30, 6], head: [high ? -22 : -10, 22, 0],
-    bat: BATS([-0.06, 1.12 + h, 0.34], [-0.28, -0.12, -1], [0.8, -0.15, -0.55]), poleL: [0.2, -1, -0.4], poleR: [0.1, -1, 0.5] };
+    bat: contactBat || BATS([-0.06, 1.12 + h, 0.34], [-0.28, -0.12, -1], [0.8, -0.15, -0.55]), poleL: [0.2, -1, -0.4], poleR: [0.1, -1, 0.5] };
   const thru = { ...contact, root: [-0.3, -0.04, 0.04], hips: [0, 85, 0], torso: [high ? -4 : 4, 50, 6], head: [high ? -20 : -8, 0, 0],
     bat: BAT([-0.2, 1.2 + h, -0.22], [0.55, 0.05, 0.85]), poleL: [-0.4, -0.6, -0.6], poleR: [0.7, -0.6, 0.2] };
   // half way through: the bat sweeps across in front of the body, toe towards the bowler
@@ -766,15 +769,18 @@ function sweepShot({ bats = {} } = {}) {
   ]));
 }
 
+// the cover drive and the flick, as frontShot takes them (ANCHORED_CLIPS: the same with another face)
+const COVER = { dir: 28, stride: FT(0.66, 0.3, 42), sweet: [0.78, 0.3, 0.58], axis: [0.15, 1, -0.12], face: [0.72, 0.05, 0.68],
+  contactBody: { torso: [38, 8, -18] }, finishBody: { torso: [16, 30, -10] } };
+const FLICK = { dir: -42, stride: FT(0.68, 0.08, 22), sweet: [0.8, 0.32, 0.24], axis: [0.15, 1, 0.08], face: [0.45, 0, -0.9],
+  contactBody: { torso: [34, 0, -20] }, finishBody: { torso: [14, 4, -10], head: [-4, 34, -4] },
+  top: BAT([0.36, 1.48, -0.08], [0.55, -0.6, 0.55]) };
 const SHOT_CLIPS = {
   defend: forwardDefence(),
   defendBack: backDefence(),
   straightDrive: frontShot({}),
-  coverDrive: frontShot({ dir: 28, stride: FT(0.66, 0.3, 42), sweet: [0.78, 0.3, 0.58], axis: [0.15, 1, -0.12], face: [0.72, 0.05, 0.68],
-    contactBody: { torso: [38, 8, -18] }, finishBody: { torso: [16, 30, -10] } }),
-  flick: frontShot({ dir: -42, stride: FT(0.68, 0.08, 22), sweet: [0.8, 0.32, 0.24], axis: [0.15, 1, 0.08], face: [0.45, 0, -0.9],
-    contactBody: { torso: [34, 0, -20] }, finishBody: { torso: [14, 4, -10], head: [-4, 34, -4] },
-    top: BAT([0.36, 1.48, -0.08], [0.55, -0.6, 0.55]) }),
+  coverDrive: frontShot(COVER),
+  flick: frontShot(FLICK),
   punch: backShot(PUNCH),
   cut: cutShot(),
   pull: pullShot({}),
@@ -878,6 +884,27 @@ SHOT_CLIPS.sweepPhys = sweepShot({ bats: { contact: FACES.sweep } });
 SHOT_CLIPS.stepOutPhys = stepOutFrom(SHOT_CLIPS.loftedPhys);
 /** The clip a stroke is played with in physical mode (P3C-2), by its legacy clip. */
 export const PHYSICAL_CLIPS = { shot_punch: 'shot_punchPhys', shot_cut: 'shot_cutPhys', shot_lofted: 'shot_loftedPhys', shot_sweep: 'shot_sweepPhys', shot_stepOut: 'shot_stepOutPhys' };
+
+/**
+ * P3D faces: the cover drive, the flick and the pull with their contact faces anchored, as P3C-2 did for its strokes
+ * (PhysicalLaunch with faces: 'anchored', the game's physical mode only). Their legacy faces send the ball 19 to 71
+ * degrees off the stroke's own line under BatImpact's law (a cover drive's face 13 degrees too square, a flick's 43 and a
+ * pull's 28 too fine); each face here is the median of the faces the stroke's own line needs at its contacts (human and
+ * AI batting, both bats): the cover drive's and the flick's with the middle where it was and the blade turned the least
+ * about it (0.9 and 4.1 degrees), the pull's with the hands where they were and the blade swung round them, further
+ * round towards square leg (the bat lies flat there: a turn about the blade would only tilt the face). The body, the
+ * feet and every other key are the stroke's own. The hook keeps its own clip (to be reviewed in motion first).
+ */
+const ANCHOR_FACES = {
+  coverDrive: { axis: [0.133, 0.983, -0.126], face: [0.872, -0.056, 0.487] },
+  flick: { axis: [0.081, 0.991, 0.102], face: [0.944, -0.043, -0.327] },
+  pull: BAT([-0.226, 1.049, -0.253], [-0.668, -0.115, -0.735], [0.738, 0.026, -0.675]),
+};
+SHOT_CLIPS.coverDrivePhys = frontShot({ ...COVER, ...ANCHOR_FACES.coverDrive });
+SHOT_CLIPS.flickPhys = frontShot({ ...FLICK, ...ANCHOR_FACES.flick });
+SHOT_CLIPS.pullPhys = pullShot({ contactBat: ANCHOR_FACES.pull });
+/** The clip a stroke is played with in physical mode with its face anchored (P3D faces): P3C-2's, and these three. */
+export const ANCHORED_CLIPS = { ...PHYSICAL_CLIPS, shot_coverDrive: 'shot_coverDrivePhys', shot_flick: 'shot_flickPhys', shot_pull: 'shot_pullPhys' };
 const STEP_OUTS = ['stepOut', 'stepOutPhys'];
 
 // Played and missed: the bat comes up out of the way (towards point, clear of the helmet), the head turns to look
@@ -927,7 +954,7 @@ function beatenClip(feet) { return beatenFrom(keyed(1, [[0, { ...STANCE, ...feet
  */
 export const ATTACK_AIM = {};
 {
-  const FRONT_SHOTS = ['straightDrive', 'coverDrive', 'flick', 'lofted', 'sweep', 'stepOut', 'loftedPhys', 'sweepPhys', 'stepOutPhys'];
+  const FRONT_SHOTS = ['straightDrive', 'coverDrive', 'flick', 'lofted', 'sweep', 'stepOut', 'loftedPhys', 'sweepPhys', 'stepOutPhys', 'coverDrivePhys', 'flickPhys'];
   const share = { L: FRONT_SHOTS, R: [] };
   const prof = (clip, front) => {
     const steps = { L: clip.feet.steps('L'), R: clip.feet.steps('R') };

@@ -326,10 +326,11 @@ test('planAim with the intent\'s options at their defaults is P3C\'s aim', () =>
 });
 
 test('the game makes one intent only, in physical mode: the view\'s launcher asks for its strokes\' own speeds; legacy stays the default', () => {
-  // P3D-D2: MatchView's physical launcher is built with GAME_INTENT (every hit at its stroke's own speed), nothing else
+  // P3D-D2: MatchView's physical launcher is built with GAME_INTENT (every hit at its stroke's own speed), nothing else;
+  // P3D faces: with the cover drive's, flick's and pull's faces anchored (faces: 'anchored')
   const view = readFileSync(new URL('../src/scene/MatchView.js', import.meta.url), 'utf8');
   const built = view.match(/new PL\.PhysicalLaunch\(([^)]*)\)/g);
-  assert.ok(built?.length === 1 && /intent: PL\.GAME_INTENT \}/.test(built[0]), String(built));
+  assert.ok(built?.length === 1 && /intent: PL\.GAME_INTENT, faces: 'anchored' \}/.test(built[0]), String(built));
   assert.ok(/mode === 'physical' \? import\('\.\.\/game\/PhysicalLaunch\.js'\)/.test(view), 'the launcher is loaded in physical mode only');
   const src = ['DeliverySim', 'MatchSim', 'ContactMode', 'ContactShadow', 'GameManager', 'MatchController', 'NetsController'].map(n => readFileSync(new URL(`../src/game/${n}.js`, import.meta.url), 'utf8')).join('\n');
   assert.ok(!/ContactIntent|intent\s*:/.test(src), 'no intent anywhere the game builds or runs a launcher');
