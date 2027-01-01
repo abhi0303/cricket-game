@@ -878,3 +878,176 @@ The full tables by kind, shot, timing and reason are in the script's output.
    loaded.
 7. **Cost.** `plan()` allocates about 0.6 MB per shot, mostly in the clip sampler, and its rare slow cases reach about
    9 ms.
+
+## P3C: clean-hit animation and impact calibration
+
+P3C works on the physical launch's clean hit: the swing's speed at contact, the contact faces, re-contacts and the
+cost. `?batcontact=physical` stays experimental and off by default; legacy, shadow and sync are unchanged (below).
+Edges, mishits and spin are not started.
+
+| Step | Commit | What changed (physical mode only) |
+|---|---|---|
+| Tool | 564c5a2 | `cleanHit.mjs`: the clean hit against legacy on the same balls (headless, changes nothing) |
+| P3C-1 | b3b7fb0, 7649fda | Strokes re-timed along the bat's path: fastest at contact, slowing through the follow-through |
+| P3C-2 | 9f5d583 | Physical-mode strokes with re-authored contact faces: punch, lofted drive (and step-out), cut, sweep |
+| P3C-3 | (none) | Front pad first stays on the legacy launch; its frequency is reported by shot |
+| P3C-4 | 660d6d6, a91cd22 | A re-timed stroke's aim comes and goes on the legacy swing's clock; `cleanHit` reports re-contact kinds |
+| P3C-5 | 34fcdde | Spline clips sample into the pose's own arrays (performance only, values identical) |
+
+### P3C-1: re-timed strokes (`SwingTiming.js`, `Motion.retimedClipTime`)
+
+- **Cause.** Every stroke meets the ball at its contact key, the bottom of the swing's arc, where the Catmull-Rom
+  tangent keeps only part of the toe's motion. The bat's middle moved 4–8 m per clip second there, against 30–47 either
+  side. At the legacy clip rate the bat met the ball at a median 7.9 m/s and then sped up behind it.
+- **Change.** The clip plays along the path its bat's middle takes (sampled every 0.5 ms of clip time). The speed
+  grows from a quarter of the stroke's contact speed to all of it at contact (22 m/s per unit of `ShotModel` power,
+  16–25 m/s), then falls away to rest by the end of the follow-through. An early shot holds the bat up first; a late one
+  starts faster, then cuts its backswing short. The poses, their order, the aim and the contact time are unchanged.
+- **Measured** at the exact contact time (BatContact's central difference, 0.01 ms), never a rendered frame's: the bat
+  at contact, human eligible hits, median 8.4 m/s (P3B) → 20.1 m/s; along the face's normal 8.7 → 18.1 m/s.
+
+### P3C-2: contact faces (`Animations.js`: `PHYSICAL_CLIPS`)
+
+- A clean hit in physical mode plays `shot_punchPhys`, `shot_loftedPhys`, `shot_stepOutPhys`, `shot_cutPhys` or
+  `shot_sweepPhys`: the legacy stroke with its contact key's face re-authored (and, for the cut, a key either side).
+  Edges, misses, blocks and leaves keep the legacy clips. Legacy clips are bit-identical.
+- The face is checked against the normal a frictionless impact needs to send the ball along the stroke's intended line
+  (`ShotModel.SHOTS`), for both the model bat and the built-in one. Nothing steers the ball toward legacy's launch.
+
+| Shot | Face error p50 | Launch dir / elev (mean) | Intended |
+|---|---|---|---|
+| Lofted drive | 4.1° | −0.2 / 31.8 | 0 / 33 |
+| Sweep | 4.4° | −89.3 / 2.9 | −95 / 3 |
+| Punch | 2.0° | 26.1 / −1.1 | 25 / −2 |
+| Cut | 7.0° | 93.4 / −1.4 | 95 / 0 |
+| Straight drive (unchanged) | 4.0° | 5.8 / 4.1 | 0 / −1 |
+| Cover drive (unchanged) | 15.5° | 73.2 / 3.6 | 52 / −1 |
+| Flick (unchanged) | 43.2° | −108.5 / 4.2 | −38 / 0 |
+| Pull (unchanged) | 24.7° | −30.4 / −11.8 | −78 / 5 |
+| Hook (unchanged) | 48.4° | −29.7 / −11.8 | −118 / 27 |
+
+### P3C-3: front pad first
+
+Unchanged: a contact that meets the front pad first keeps the legacy launch, and footwork is not touched.
+
+| Shot | Human: front pad first of clean hits | AI |
+|---|---|---|
+| Flick | 68.5 % (183 of 267) | 55.8 % |
+| Punch | 49.6 % (124 of 250) | 43.2 % |
+| Straight drive | 32.3 % (106 of 328) | 30.3 % |
+| Lofted drive | 25.8 % (143 of 555) | 17.9 % |
+| Cut | 25.0 % (10 of 40) | 9.2 % |
+| Pull | 22.2 % (12 of 54) | 4.4 % |
+| Cover drive | 17.0 % (39 of 230) | 0.0 % |
+| Sweep | 5.0 % (13 of 260) | 0.0 % |
+| Hook | 0.0 % (0 of 20) | 0.0 % |
+| All | 31.4 % (630 of 2004) | 27.8 % (2572 of 9259) |
+
+### P3C-4: re-contacts
+
+- **Mechanism A (fixed).** The calibrated aim comes on and goes off as a Gaussian in clip time. The re-timed clip
+  rushes through the poses either side of contact (4–6 clip seconds a second), so the aim left the bat within a few
+  milliseconds; the bat, going back to its unaimed path, reached 2.5–3 times its contact speed (cut 19.6 → 56 m/s,
+  punch 18 → 44 m/s at +10 ms) and caught the ball 8–16 ms later.
+  - `Motion.retimedAimTime`: the aim's clock is the clip time the legacy swing of the same length would show, counted
+    from the end of the hold (at contact both clocks read the contact key). `SwingAim.aimBat` uses it for the Gaussian
+    only; the feet and body windows stay on the poses. BatSweep and the view (MatchView → PlayerModel.play) pass it.
+  - After contact the aimed bat now slows (cut 19.4 → 15.3 m/s over 30 ms, punch 17.8 → 15.1).
+- **Still turned back (the gate's fallback, as before).**
+  - B, still touching: a ball met on the toe's bevel (0.75–0.79 m down the blade), whose normal is 19–23° off the
+    face. The ball leaves along that normal while the face, faster along its own, keeps pushing it (overlap to 4.6 mm,
+    clear by 8 ms).
+  - D, met again: a low ball met near the toe with the toe held 12 mm off the turf until contact
+    (`BatSweep.fitAndPlace`, as drawn). Released, the swing's upward motion returns (about +7 m/s in 1–2 ms) and the
+    face catches a ball that left it 1–4 m/s faster along the normal, 1–35 ms later.
+  - C (`{faces:false}` only): the legacy cut's face points down, so the ball goes down along the swing and the blade's
+    edge catches it. The cut's own face removes it.
+- **Later interactions.** Every eligible launch was searched on from 80 to 600 ms after contact (the true gap, no
+  broad phase): no bat or pad contact in any configuration; the closest approach was 539 mm.
+
+| Re-contacts (of launched) | P3B | P3C-1 | P3C-2 | P3C-4 |
+|---|---|---|---|---|
+| Human | 301 / 1238 (24.3 %) | 28 / 1248 (2.2 %) | 12 / 1313 (0.91 %) | 6 / 1314 (0.46 %) |
+| AI | 2197 / 6809 (32.3 %) | 708 / 6596 (10.7 %) | 56 / 6177 (0.91 %) | 37 / 6327 (0.58 %) |
+
+(P3C-1 is measured with P3C-4's clock; the AI sets are not paired once launches differ.)
+
+### P3C-5: the clip sampler
+
+- A spline clip's sample built a flat vector and about 30 arrays per call (3.3 KB), about 40 % of `plan()`'s
+  allocation (BatSweep samples a stroke about 220 times a shot). It now writes into a `Float64Array` per clip and into
+  arrays of the pose's own, kept while the pose still holds them.
+- Identical values: 53,967 samples into fresh poses and 60,000 shuffled samples into one reused pose, every clip.
+- Sampler 3,269 → 522 bytes a call (the rest is `copyPose` before the first key and after the last), 1.39 → 1.10 µs;
+  `plan()` 1,790 → 1,146 KB per searched swing (median), 1.52 → 1.48 ms. `aimBat` is now the largest allocator
+  (about 39 % of what is left: iterators and spreads in its feet and body windows).
+
+### Results (`cleanHit.mjs`, full sets, Node v24.19.0)
+
+Human: the P0 grid, the same 7020 balls in every run (paired up to the launch; only boundaries score, as no run is
+pressed). AI: the three P0 match sets, 17,703 balls (not paired after the first physical launch).
+
+| Runs per ball (boundary %) | Legacy | P3B | P3C-1 | P3C | P3C, built-in bat |
+|---|---|---|---|---|---|
+| Human | 0.447 (10.2) | 0.281 (6.4) | 0.434 (10.5) | 0.575 (12.7) | 0.573 (12.8) |
+| AI | 1.106 (13.3) | 0.849 (11.0) | 1.287 (18.9) | 1.175 (14.4) | 1.115 (14.2) |
+
+| P3C, human, by | Runs/ball L → P | Boundary % L → P | Launch mean / median / p95 (hits) L → P | Eligible of clean | Bat at contact p50 |
+|---|---|---|---|---|---|
+| Perfect | 1.196 → 1.139 | 26.8 → 24.8 | 22.2 / 26.2 / 35.0 → 23.4 / 28.0 / 35.8 | 63.5 % | 19.8 m/s |
+| Good | 0.383 → 0.729 | 9.6 → 16.0 | 17.5 / 20.7 / 29.1 → 20.2 / 22.7 / 35.2 | 62.5 % | 19.9 m/s |
+| Early | 0.000 → 0.411 | 0.0 → 9.3 | 12.7 / 14.8 / 20.4 → 17.0 / 16.3 / 33.3 | 74.8 % | 17.9 m/s |
+| Late | 0.000 → 0.322 | 0.0 → 7.8 | 12.7 / 14.8 / 20.4 → 15.9 / 15.4 / 32.6 | 49.5 % | 21.3 m/s |
+| Pace | 0.283 → 0.521 | 6.7 → 11.1 | 17.7 / 18.7 / 33.2 → 20.6 / 21.7 / 36.1 | 63.2 % | 19.9 m/s |
+| Spin | 0.610 → 0.630 | 13.7 → 14.2 | 18.8 / 20.2 / 33.3 → 20.6 / 24.9 / 33.9 | 62.8 % | 19.9 m/s |
+
+- **Where the extra runs come from.** Lofted drive +0.65 runs/ball (97.8 % of its physical launches reach the boundary,
+  at a median 34.0 m/s), cover drive +0.48, flick +0.33, punch +0.30; the sweep −0.58, pull −0.16 and hook −0.12. By
+  timing: good, early and late hits keep their speed (the re-timed bat meets every clean hit at its contact speed),
+  while legacy weakens them.
+- **Direction.** The physical swing goes where the stroke means to go, not where the stick points. Legacy follows the
+  stick, which sends the human grid's sweeps fine (−143°, into a gap) and its flicks, pulls and hooks elsewhere; the
+  physical sweep goes square (−89°) to the square-leg fielder.
+- **Fallback reasons (P3C, human / AI, clean outcomes).** Eligible 1262 / 6144; front pad first 630 / 2572; pad after
+  impact 46 / 146; toe 39 / 223; back pad first 10 / 59; bat re-contact 6 / 37; unreachable aim 3 / 33; off contact time
+  1 / 27; edge zones 6 / 13; no contact 0 / 3; bat-pad tie 1 / 2.
+
+### Checks
+
+- Tests: 313/313 on Node 24 and Node 20.
+- P0 fingerprints: 7/7 the same.
+- `comparePoses.mjs` against e118165 (the clips it has): legacy 252/252 identical (49.9 M values), shadow 26/26,
+  sync 26/26.
+- 30 / 60 / 144 Hz: headless, the same decision for 312 of 312 balls (model bat; built-in 311 at 30 Hz), launch within
+  0.017 m/s; live, 26 balls each, identical outcomes, RNG, runs, decisions and launches, drawn against sim bat 0 mm at
+  the frame nearest contact, no console errors.
+- Looked at in the running game (frames −40, 0, +30, +100 ms, before and after P3C-4): the punch no longer snaps its
+  bat up after contact; straight drive, step-out and sweep are unchanged to the eye.
+
+### Cost
+
+`plan()` 1.48 ms median per shot (1,146 KB per searched swing); `warm()` about 0.13 s once.
+
+### Tools
+
+| Script | What it does |
+|---|---|
+| `cleanHit.mjs` | Legacy against physical on the same balls: outcomes, launches, the contact (bat velocity, face, zone), fallbacks, re-contact kinds and later interactions, by shot, pace or spin and timing; 30 / 60 / 144 Hz (`--quick`, `--no-cpu`, `--launcher '{...}'`, `--out`) |
+| `physicalLive.mjs` | Each decision records the clip the sim chose and the clip drawn |
+
+Launcher options for comparisons: `{retime:false, faces:false}` (P3B), `{faces:false}` (re-timed legacy clips),
+`{shape:'builtin'}`.
+
+### Known limits and open items
+
+1. **Scoring is now above legacy** (human +29 %, AI +6 %), where P3B was below it. Mostly timing: good, early and late
+   clean hits keep their speed. A timing-dependent contact (an early shot meets the ball past the bat's fastest point, a
+   late one before it) would address it; it changes the physical swing, so it needs approval.
+2. **The stick is ignored.** The physical face follows the stroke, not the stick's direction.
+3. **Faces not re-authored:** cover drive (15.5°), flick (43.2°), pull (24.7°), hook (48.4°).
+4. **Low balls near the toe** re-contact (D) or stay in touch (B) and fall back: 6 human, 37 AI. Options: a bat
+   recoil in the follow-through, a toe clamp that lets go smoothly, or an aim that keeps the toe off the turf.
+5. **Frictionless impact.** Cross-bat shots need open faces; friction is the principled alternative (a formula change).
+6. **The front pad in line:** 31 % of human clean hits (flick 69 %, punch 50 %) keep the legacy launch.
+7. **Lofted and sweep launches are hot:** lofted mean 34.1 m/s (legacy 27.8), sweep 29.6 (legacy 21.9).
+8. The physical-mode clips and the re-timing are physical-only; using them in legacy would need approval.
