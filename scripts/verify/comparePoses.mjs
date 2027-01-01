@@ -3,7 +3,8 @@
 // in each), then:
 //   OLD=http://127.0.0.1:8138 NEW=http://127.0.0.1:8137 node scripts/verify/comparePoses.mjs [out.json]
 // Options (env): PARTS=geo,apply,play,live (default all), CLIPS=a,b (parts 1 and 2 only those clips), WARMUP=0 (see below),
-// NEW_QUERY=batcontact=shadow (the live match on the new side with that query: a flag that must not change anything).
+// NEW_QUERY=batcontact=shadow (the live match on the new side with that query: a flag that must not change anything),
+// OLD_QUERY (the same on the old side: both builds in one mode, e.g. both batcontact=sync).
 // Three parts, each a digest (FNV-1a over the float64 bits) of every skeleton bone's, worn limb's, pad's and the bat's
 // world matrix; on a mismatch both sides send their numbers and the largest difference is reported.
 //   1. apply: every clip (shots and beaten clips at 0.01 s, the rest at 0.05 s), the strokes with and without bat aims
@@ -25,7 +26,7 @@ const OUT = process.argv[2] || null;
 const PARTS = new Set((process.env.PARTS || 'geo,apply,play,live').split(','));
 const ONLY = process.env.CLIPS ? process.env.CLIPS.split(',') : null;
 const WARMUP = process.env.WARMUP !== '0';
-const NEW_QUERY = process.env.NEW_QUERY || '';
+const NEW_QUERY = process.env.NEW_QUERY || '', OLD_QUERY = process.env.OLD_QUERY || '';
 const SEED = `(() => { let s = 20261231; Math.random = () => { s = (Math.imul(s, 1103515245) + 12345) >>> 0; return s / 4294967296; };
   window.__reseed = v => { s = v >>> 0; }; Date.now = () => 1767225600000; })()`;
 
@@ -145,7 +146,7 @@ async function compare(label, pages, expr) {
   return { label, same: false, n: [a.n, b.n], h: [a.h, b.h], ...diff(ka.keep, kb.keep) };
 }
 
-const report = { old: OLD, new: NEW, newQuery: NEW_QUERY || null, parts: {} };
+const report = { old: OLD, new: NEW, newQuery: NEW_QUERY || null, oldQuery: OLD_QUERY || null, parts: {} };
 const log = (part, r) => { (report.parts[part] ||= []).push(r); console.log(`${part.padEnd(6)} ${r.label.padEnd(34)} ${r.same ? 'identical' : 'DIFFERENT max ' + r.maxAbs + ' (' + r.differing + ' values)'}  ${JSON.stringify(r.n)} values`); };
 
 // parts 1, 2 and the geometry, in the character showcase, worn and built-in bodies
@@ -165,7 +166,7 @@ for (const body of ['geo', 'apply', 'play'].some(p => PARTS.has(p)) ? ['fielder'
 // part 3: a live match, the same teams and seeds on both sides
 if (PARTS.has('live')) {
   const ready = '!!window.__game && !document.getElementById("boot")';
-  const pages = await Promise.all([OLD, NEW].map((base, i) => openPage(`cmp-live-${i}`, 9481 + i, base + '/' + (i && NEW_QUERY ? '?' + NEW_QUERY : ''), ready)));
+  const pages = await Promise.all([OLD, NEW].map((base, i) => openPage(`cmp-live-${i}`, 9481 + i, base + '/' + ((i ? NEW_QUERY : OLD_QUERY) ? '?' + (i ? NEW_QUERY : OLD_QUERY) : ''), ready)));
   try {
     // the same saved state on both sides (the new build's first boot), then a reload so both start from it
     await pages[1].eval('localStorage.clear()');

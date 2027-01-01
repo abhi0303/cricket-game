@@ -608,3 +608,273 @@ Both builds ran back to back on the same machine, which was not idle: an IDE was
 5. **Legacy keeps the old aim and shuffle.** Only sync draws the calibrated aim and the fixed-tick shuffle. Adopting
    them in legacy would change what legacy draws, so it needs approval.
 6. **Low balls in sync** leave the batter more upright than legacy does.
+
+## P3B: experimental physical launch
+
+`?batcontact=physical` launches the ball off the bat by physics for clean hits that pass a gate. Every other hit keeps
+the legacy launch. It is experimental and off by default. Nothing else changes in any mode:
+
+- outcomes (clean, edge, miss), timing, the RNG up to the launch, scoring and the rules;
+- controls, the bowling AI, fielding and the animations;
+- spin (there is none).
+
+| Mode | Swing drawn with | Crease shuffle | Launch |
+|---|---|---|---|
+| `legacy` (default) | Legacy aim | Legacy (per frame) | Legacy |
+| `?batcontact=shadow` | Legacy aim | Legacy (per frame) | Legacy (BatContact records only) |
+| `?batcontact=sync` | Calibrated aim | Fixed tick | Legacy |
+| `?batcontact=physical` | Calibrated aim, worked out by the sim | Fixed tick, the sim's own | Physical if the gate passes, else legacy |
+
+| Module | What it holds |
+|---|---|
+| `src/game/BatImpact.js` | The impact: effective mass, restitution, the impulse, the limits, `launchAngles` |
+| `src/game/PhysicalLaunch.js` | The launcher: the swing for each shot, `BatContact.find`, the gate, `BatImpact`, and the search after the launch |
+
+### Where it runs
+
+- **In the sim.** The sim owns the launcher (`DeliverySim` option `launcher`), so headless runs play exactly what the
+  game plays.
+  - Every sim step, `track()` updates the striker's crease shuffle on its fixed tick.
+  - At the press, `plan()` runs once: for the user in `inputShot`, for the AI at its scheduled press. It:
+    1. freezes the shuffle;
+    2. aims the swing with `planAim` for the sim's outcome;
+    3. finds the contact;
+    4. runs the gate and, if it passes, `BatImpact`;
+    5. searches the rest of the swing against the ball's new path.
+  - At the contact, `resolveShot` uses the physical velocity only if the decision is eligible and the outcome is clean.
+    The ball leaves from the contact's own place and time, within 1 ms of the sim's.
+- **In the view.** It draws the sim's aim and the sim's shuffle, so the bat drawn is the one the ball met.
+  - Defensive blocks keep the view's own aim: their dodging foot is moved clear of the drawn pads, which the sim can't
+    reproduce. Blocks therefore keep the legacy launch.
+  - `MatchController` passes the launcher the view loads.
+  - SkipSim, the demo and the nets never get one, and neither does a ball bowled before the module has loaded.
+
+### The impact (`BatImpact.js`)
+
+- **Model.** A rigid bat, free for the millisecond of the impact, struck by a rigid ball. The impulse acts along the
+  contact normal, with restitution and no friction: the tangential velocity is kept, and there is no spin.
+  - J = −(1 + e)·vn / (1/m_ball + 1/M_eff)
+  - v_out = v_ball + (J/m_ball)·n
+  - vn = (v_ball − v_bat)·n, below 0 when the ball approaches.
+- **Bat velocity.** `BatContact` takes the velocity of the bat-space contact point at the exact contact time, as a
+  central difference with h = 0.01 ms. It never uses a rendered frame's difference, which P3A measured as wrong by
+  metres per second at 30–144 fps.
+- **Effective mass.** 1/M_eff = 1/m_bat + Σ (r × n)ᵢ² / Iᵢ, in the bat's axes, where r runs from the centre of mass
+  to the contact point and is scaled with the drawn bat.
+  - The bat is 1.20 kg, its centre of mass 0.332 m from the toe, I = 0.0505 kg·m² across the blade (a measured bat,
+    Sheffield Hallam's "Flare") and 0.0012 about the long axis. The ball is 0.16 kg.
+  - M_eff is 1.20 kg at the centre of mass, about 0.96 kg at the middle (0.62 m), and under 0.5 kg at the toe or near
+    an edge, where the bat twists.
+- **Restitution.** e = 0.60 − 0.0035·|vn|, held within 0.40–0.60. A cricket ball's is about 0.58 at low speed.
+- **Limits.** The launch is refused if:
+  - any input is not finite;
+  - the normal approach is under 1 m/s (not an impact);
+  - the launch is over 45 m/s. The fastest measured in range hitting is 39.5 m/s; faster ones here come from the
+    clips' bat speed late in a stroke.
+- **Separation.** It is measured against the drawn bat, which keeps its swing and does not recoil: (v_out − v_bat)·n.
+- **Sources.**
+  - Sheffield Hallam bat inertia: https://shura.shu.ac.uk/28632/1/Curtis2021_Article_MethodsForEstimatingMomentOfIn.pdf
+  - Bat-ball impacts and the effective mass: https://core.ac.uk/download/42538999.pdf and
+    https://www.physics.sydney.edu.au/~cross/cricket.html
+  - Launch speeds in range hitting (28.1 ± 4.2 m/s, 17.8–39.5): https://dspace.lboro.ac.uk/2134/27175 and
+    https://lboro.ac.uk/microsites/ssehs/biomechanics/cricket/batting.html
+
+### The gate (`PhysicalLaunch.GATE`), in order
+
+The first reason that applies is recorded. Any reason means the legacy launch.
+
+| Reason | When |
+|---|---|
+| `leave`, `miss` | No contact by the sim's outcome |
+| `block` | A defensive stroke (the view aims it) |
+| `no aim`, `edge` | The sim's outcome is not a clean hit, or no aim could be planned |
+| `initial overlap` | The ball starts inside the bat |
+| `pad first (front)`, `pad first (back)` | A pad is touched before the bat |
+| `no contact` | The swing never meets the ball |
+| `bat-pad tie` | Bat and pad touches within 1 ms of each other |
+| `zone …` | The contact is not the middle or the face (toe, edges, splice) |
+| `grazing` | The ball only brushes the bat |
+| `off contact time` | More than 1 ms from the sim's contact time |
+| `unreachable aim` | The calibrated aim misses its target on the bat by more than 20 mm: the swing cannot reach it |
+| `impact: …` | `BatImpact` refused (not finite, not approaching, too fast) |
+| `not separating` | The ball leaves the drawn bat at under 0.5 m/s |
+| `pad after impact`, `bat re-contact` | The ball's new path meets a pad or the bat within 80 ms |
+
+### Gameplay unchanged
+
+- The P0 fingerprints are 7 of 7 the same (`battingBaseline.mjs --check`, and `physicalLaunch.mjs` for the five full
+  sets).
+- `comparePoses.mjs`, P3A (e3227ef) against P3B:
+  - legacy: 252 of 252 identical, 49,876,714 values;
+  - both sides `?batcontact=shadow` (live part): 26 of 26 identical, 7,183,522 values;
+  - both sides `?batcontact=sync` (live part): 26 of 26 identical, 7,183,522 values.
+- `npm test`: 299 of 299 pass on Node v24.19.0 and v20.18.2.
+- With the launcher (`tests/physicalLaunch.test.js`):
+  - every fallback ball plays out exactly as legacy, whole record included;
+  - every eligible ball matches legacy up to the launch, including the legacy launch drawn from the RNG;
+  - the RNG state at the shot's resolution is legacy's;
+  - the AI's matches are legacy's up to their first physical launch.
+
+**A harness fix.** Player ids came from `Math.random` and the clock, and a batter's height is a hash of the id. So
+headless contact results changed from run to run: P3A's `contactCalibration.mjs` and `contactKinematics.mjs` figures
+were statistically sound but not exactly reproducible. `battingBaseline.stableTeams` now seeds the ids per seed. Legacy
+outcomes never depended on them, and the fingerprints are unchanged.
+
+### Results (`physicalLaunch.mjs`, Node v24.19.0)
+
+Launch speed is the speed each hit actually left the bat with. Physical hits are the hits that took the physical launch.
+The AI's matches part at the first physical launch, so those runs compare only as totals. The user balls are the same
+ball both ways.
+
+| Set | Mode | Balls | Runs/ball | Balls/wkt | Clean / edge / miss % | Boundary % | Speed mean / median / p95 / max (m/s) | Physical hits |
+|---|---|---|---|---|---|---|---|---|
+| AI t20 | legacy | 7150 | 1.438 | 32.4 | 84.9 / 5.5 / 6.2 | 19.9 | 24.2 / 25.8 / 33.0 / 40.9 | |
+| AI t20 | physical | 7157 | 1.083 | 31.4 | 85.5 / 5.3 / 5.8 | 15.6 | 23.0 / 23.9 / 32.9 / 40.1 | 2607 of 6499 |
+| AI odi | legacy | 4445 | 1.292 | 29.2 | 81.1 / 6.1 / 8.5 | 17.4 | 23.5 / 25.4 / 32.4 / 40.4 | |
+| AI odi | physical | 4164 | 0.958 | 26.4 | 80.3 / 5.4 / 9.4 | 15.2 | 22.1 / 23.2 / 32.4 / 42.0 | 1367 of 3571 |
+| AI test | legacy | 6108 | 0.582 | 62.3 | 75.1 / 1.6 / 5.8 | 2.6 | 10.2 / 5.5 / 30.0 / 35.2 | |
+| AI test | physical | 6096 | 0.499 | 64.2 | 74.5 / 1.8 / 5.2 | 2.6 | 9.6 / 5.5 / 29.2 / 38.9 | 515 of 4649 |
+| User grid | legacy | 7020 | 0.447 | 6.5 | 39.1 / 7.8 / 45.4 | 10.2 | 18.3 / 19.2 / 33.2 / 37.3 | |
+| User grid | physical | 7020 | 0.281 | 6.4 | 39.1 / 7.8 / 45.4 | 6.4 | 16.9 / 17.2 / 32.0 / 36.8 | 907 of 3295 |
+| User guard sweep | legacy | 780 | 0.977 | 16.2 | 56.7 / 4.7 / 30.9 | 21.9 | 22.0 / 25.1 / 34.5 / 36.5 | |
+| User guard sweep | physical | 780 | 0.600 | 12.8 | 56.7 / 4.7 / 30.9 | 13.2 | 19.7 / 20.5 / 33.3 / 36.5 | 147 of 479 |
+| **AI, all** | legacy | 17703 | 1.106 | 37.6 | 80.6 / 4.3 / 6.6 | 13.3 | 19.7 / 22.7 / 32.2 / 40.9 | |
+| **AI, all** | physical | 17417 | 0.849 | 36.2 | 80.4 / 4.1 / 6.5 | 11.0 | 18.5 / 20.9 / 32.1 / 42.0 | 4489 of 14719 |
+| **User, all** | legacy | 7800 | 0.500 | 6.9 | 40.9 / 7.5 / 43.9 | 11.4 | 18.8 / 20.0 / 33.3 / 37.3 | |
+| **User, all** | physical | 7800 | 0.313 | 6.8 | 40.9 / 7.5 / 43.9 | 7.1 | 17.3 / 17.6 / 32.4 / 36.8 | 1054 of 3774 |
+
+**The eligible user balls, the same ball both ways (1054):**
+
+| | Speed | Dir | Elev | Runs/ball | Boundary % | Outs |
+|---|---|---|---|---|---|---|
+| Legacy | 24.7 | −14.2° | 7.9° | 1.670 | 38.9 | 41 |
+| Physical | 19.4 | 2.4° | 5.9° | 0.285 | 7.1 | 57 |
+
+| Shot | n | Speed L → P | Dir L → P | Elev L → P | Runs/ball L → P |
+|---|---|---|---|---|---|
+| Sweep | 275 | 22.5 → 17.7 | −142° → −78° | 4° → 19° | 1.51 → 0.03 |
+| Cover drive | 217 | 26.3 → 21.2 | 76° → 90° | 1° → 5° | 2.19 → 0.26 |
+| Lofted | 203 | 28.6 → 18.5 | 24° → 9° | 34° → −1° | 3.35 → 0.00 |
+| Punch | 142 | 21.4 → 17.8 | 34° → 99° | 0° → −2° | 0.48 → 0.00 |
+| Straight drive | 118 | 25.3 → 17.0 | −5° → 10° | 0° → 7° | 0.37 → 0.00 |
+| Flick | 73 | 23.3 → 27.7 | −59° → −120° | 1° → 5° | 0.60 → 3.23 |
+| Cut | 25 | 24.4 → 24.5 | 116° → −155° | 0° → −27° | 1.28 → 0.00 |
+
+**Why the physical launch scores less.** The launch is what the drawn swing gives, and the swing was animated to look
+right, not to hit the ball well.
+
+- **The bat is slow at the contact key.** At eligible contacts it moves at 7.9 m/s median (p99 16.5). The clips
+  accelerate after the key: later in the follow-through the bat reaches 20–48 m/s.
+- **The drawn face decides the direction.** Sweeps go square instead of fine, punches square instead of through the
+  covers, cuts come off behind, and lofted shots come off flat.
+- **Flicks gain.** Their face sends the ball fine, to the fine-leg boundary.
+- **No steering.** Nothing turns the ball toward where legacy would have sent it. That would be fake physics.
+
+**By timing** (user, paired): perfect 1.162 → 0.666 runs/ball, good 0.383 → 0.294. Early and late, which legacy never
+scores from, gain a little: 0 → 0.044 and 0 → 0.089.
+
+**By bowler kind:**
+- User, pace: 0.312 → 0.278 runs/ball. User, spin: 0.687 → 0.347.
+- AI, pace: 1.218 → 1.035. AI, spin: 0.805 → 0.385.
+- Spin loses more because sweeps and step-outs make up more of the shots against it.
+
+**Why a hit falls back** (user; AI in brackets). Hits that don't launch physically keep the legacy launch for these
+reasons:
+
+| Reason | User | (AI) |
+|---|---|---|
+| Front pad first | 844 | (2761) |
+| Block | 841 | (4103) |
+| Edge | 586 | (710) |
+| Bat re-contact | 357 | (2197) |
+| Pad after impact | 37 | (123) |
+| Toe | 30 | (233) |
+| Back pad first | 6 | (42) |
+| Thick or thin edge zone | 7 | (11) |
+| Off contact time | 4 | (19) |
+| Bat-pad tie | 4 | (2) |
+| Unreachable aim | 4 | (20) |
+| No contact | 0 | (7) |
+| Too fast | 0 | (2) |
+
+The full tables by kind, shot, timing and reason are in the script's output.
+
+### Checks
+
+- **Frame rate.** Over the quick user grid (312 balls, both guards), 30 and 144 Hz give the same decisions and outcomes
+  as 60 Hz, with launches within 0.0016 m/s.
+  - With the guard still, they are identical (to 1e-10 m/s; `tests/physicalLaunch.test.js`).
+  - The small difference comes from the harness moving the guard in one jump before the first frame, which the shuffle
+    spreads over that frame (1/30, 1/60 or 1/144 s).
+  - Live, 26 balls at 30, 60 and 144 fps: identical decisions, outcomes, launches and runs.
+- **Bat first against pad first.** Over 23,644 decisions, the bat was first in 8593 and a pad in 3653 (front 3605,
+  back 48). 555 were ties within 1 ms, and 7 found no contact.
+  - Brute force at 0.02 ms round the first touch (0.1 ms before it) agrees with the search's order in 250 of 250.
+    3 of them are closer than the grid can resolve.
+- **Separation and tunnelling** (brute force at 0.1 ms, with BatContact's 0.1 mm touch tolerance):
+  - 250 eligible launches: nothing touched the ball before the contact (closest 0.80 mm to the bat, 0.32 mm to a pad)
+    or within 80 ms after it (0.20 mm to the bat just after leaving it, 1.71 mm to a pad).
+  - 150 refused launches (`bat re-contact`, `pad after impact`): the brute force finds the touch in 150 of 150.
+  - Eligible separation is at least 2.12 m/s (p5 4.04). None was refused as `not separating`.
+- **High speed.** Eligible launches: p99 35.3 m/s, max 42.0 m/s, 1 over 40 m/s. 2 were refused as too fast.
+  - The fastest contacts (bat up to 45.0 m/s, normal approach up to 72.4 m/s) are late in the swing and fail the gate
+    for other reasons.
+  - `BatImpact` stays finite from 10 to 300 m/s (`tests/batImpact.test.js`).
+- **NaN and infinite values.** None, in decisions, launches or flight paths.
+- **Live** (`physicalLive.mjs`, 26 balls, a seeded match, no console errors):
+  - The sim's decisions: 4 physical, 4 bat re-contact, 3 blocks, 2 front pad first, 1 edge, 10 misses, 2 leaves.
+  - The drawn bat sits on the sim's swing (0 mm) at the frame nearest contact in all 11 balls the sim aimed, and in
+    every frame with the guards off (14). It is off by up to 38 mm only 17–47 ms before contact, while the body guard
+    holds it clear, as in sync mode.
+  - The drawn feet follow the sim's frozen track exactly (0 mm). Each physical ball flies from the decision's velocity.
+  - At 30, 60 and 144 fps, all 26 balls have the same decisions, outcomes, launches used and runs. One refused launch
+    differs at 30 fps by 0.001 m/s: the legacy release lands on a different frame (3.185 against 3.173 s).
+  - Against a legacy run of the same match, the outcome, timing, legacy launch, release, press and RNG state at the
+    shot's resolution are identical through ball 5. Ball 5's physical launch scores 0 where legacy's scores 4, and the
+    match takes a different course from there.
+  - Screenshots, side-on at the contact frame and 0.1 s later (looked at):
+    - the physical cover drives (balls 3 and 16) meet the ball on the face;
+    - the front-pad-first flick (ball 4) has the ball behind the front pad at contact.
+
+### Cost
+
+| | Legacy | Physical |
+|---|---|---|
+| Sim step, in the run-up and the ball's flight (heap / time) | 6514 B / 2.72 µs | 6600 B / 2.98 µs |
+| Per ball, whole headless ball (AI t20 / user grid) | 1.18 / 1.20 ms | 2.10 / 1.65 ms |
+| `plan()`, once per shot (mean / p95 / p99 / p99.9 / max) | — | 0.55 / 1.45 / 2.04 / 4.77 / 9.25 ms |
+| `plan()` heap per shot (mean / p95 / max) | — | 633 KB / 1.55 MB / 2.05 MB |
+| Contact search steps (mean / p95 / max) | — | 30.5 / 61 / 284 |
+| Search after the launch, steps (mean / p95 / max) | — | 66.5 / 154 / 661 |
+
+- **Per step.** The launcher adds 86 B and 0.26 µs to each sim step: the crease shuffle on its fixed tick. Legacy
+  itself allocates about 6.5 KB per step.
+- **Slow plans.** The slowest are cuts, whose post-impact search runs 300–660 steps. 5 of 23,644 plans took over 8 ms.
+  The maximum varies from run to run (9.2–21.4 ms), which points to garbage collection.
+- **Heap per plan.** About 70% of it is the existing clip sampler (`Animations.sample` and `unflatten`), which
+  `BatSweep` calls for every pose. It is animation code, outside P3B.
+
+### Tools
+
+| Script | What it does |
+|---|---|
+| `physicalLaunch.mjs` | The P0 sets legacy against physical: the tables, breakdowns, checks, cost and cases above (`node --expose-gc`, `--quick`, `--out`) |
+| `physicalLive.mjs` | A live seeded match: decisions, the drawn bat and feet against the sim's, digests for legacy and other frame rates, screenshots (`MODE`, `SHOOT`, `SHOTS`) |
+| `comparePoses.mjs` | `OLD_QUERY` added, so both builds can run in one mode |
+
+### Known limits
+
+1. **Scoring drops.** The physical launch takes runs off eligible hits (user 1.670 → 0.285 runs/ball) because of the
+   slow bat at the contact key and the drawn face angles (above).
+   - Re-timing the clips so the bat peaks at contact, and re-authoring the faces of the sweep, punch, cut and lofted
+     contact keys, would address the cause.
+   - Both change animations, so both need approval.
+2. **Re-contacts.** The bat speeds up after the contact key and catches the ball again 18–33 ms later: 357 user and
+   2197 AI hits fall back for it. The same clip re-timing would fix it.
+3. **The front pad in line.** 844 user and 2761 AI clean hits are front pad first (the P3A finding) and fall back.
+4. **Blocks keep legacy.** The view moves a block's foot clear of the drawn pads, which the sim can't reproduce.
+5. **No friction, no spin.** The ball keeps its tangential velocity, and there is no Magnus effect.
+6. **Where it doesn't run.** SkipSim, the demo and the nets are legacy, and so is a ball bowled before the module has
+   loaded.
+7. **Cost.** `plan()` allocates about 0.6 MB per shot, mostly in the clip sampler, and its rare slow cases reach about
+   9 ms.
