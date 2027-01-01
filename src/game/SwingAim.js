@@ -4,7 +4,9 @@
 // An aim (PlayerModel.setBatAim / aimShot) is { clip, d, t, sigma, miss, missT, footFix?, high?, twist? }: d moves the
 // bat (root space, m) so the clip's sweet spot at contact meets the ball; it is faded in and out around contact and the
 // body and feet go with it. miss pulls the bat off the line once the ball has beaten it. twist (radians, only from the
-// calibrated aim of BatContact's sync mode) turns the face about the bat's axis, faded in and out the same way.
+// calibrated aim of BatContact's sync mode) turns the face about the bat's axis, faded in and out the same way; yaw
+// and pivot (radians and [x, z], only from a physical launch's contact intent, P3D-D1: ContactIntent) turn the bat
+// about a vertical axis, faded the same way.
 import { SWEET } from './BatGeometry.js';
 import { DEFENCE_AIM, ATTACK_AIM, CONTACT_T } from '../scene/Animations.js';
 
@@ -83,6 +85,20 @@ export function twistBat(bat, ang) {
   for (let i = 0; i < 3; i++) F[i] = F[i] * c + x[i] * s + k[i] * kf * (1 - c);
 }
 
+/**
+ * Turn the bat about a vertical axis by ang radians, in place (P3D-D1, a contact intent's yaw: ContactIntent): + turns
+ * it towards the off side (root +x towards +z), its handle, toe and face together. pivot: the axis, [x, z] in root
+ * space (null: the root's origin). No allocation.
+ */
+export function yawBat(bat, ang, pivot = null) {
+  const c = Math.cos(ang), s = Math.sin(ang), px = pivot ? pivot[0] : 0, pz = pivot ? pivot[1] : 0;
+  yawPoint(bat.H, c, s, px, pz); yawPoint(bat.T, c, s, px, pz); yawPoint(bat.F, c, s, 0, 0);
+}
+function yawPoint(Q, c, s, px, pz) {
+  const x = Q[0] - px, z = Q[2] - pz;
+  Q[0] = px + x * c - z * s; Q[2] = pz + x * s + z * c;
+}
+
 /** Does an aim for clip `aimClip` steer a pose of clip `name` (the stroke itself, or the beaten clip after it)? */
 export function aimApplies(a, name) { return !!a && (a.clip === name || ATTACK_AIM[a.clip]?.beaten === name); }
 
@@ -107,6 +123,7 @@ export function aimBat(a, p, t, name = a.clip, ta = t) {
     if (p.poleR) p.poleR = [p.poleR[0] * (1 - e), p.poleR[1] * (1 - e) - 0.2 * e, p.poleR[2] * (1 - e) + e];
   }
   if (a.twist && g > 0) twistBat(p.bat, a.twist * g);   // the calibrated aim's face correction, eased like the aim
+  if (a.yaw && g > 0) yawBat(p.bat, a.yaw * g, a.pivot);   // a contact intent's turn of the swing (P3D-D1), eased the same
   let dx = a.d[0] * g, dy = a.d[1] * g, dz = a.d[2] * g;
   if (a.miss && t > a.missT && !after) {
     const k = Math.min(1, (t - a.missT) / 0.05) * Math.exp(-0.5 * ((ta - a.t) / (a.sigma * 1.6)) ** 2);

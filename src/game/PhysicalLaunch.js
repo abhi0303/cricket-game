@@ -22,6 +22,7 @@ import { CreaseShuffle } from './CreaseShuffle.js';
 import { batImpact, newImpact, launchAngles } from './BatImpact.js';
 import { shotClipFor, shotRate } from './SwingAim.js';
 import { planTiming, clipPath, RETIME } from './SwingTiming.js';
+import { normalizeIntent, timingParams, aimParams } from './ContactIntent.js';
 import { BATTER_X, STANCE_Z } from './ShotModel.js';
 import { simulateBattedBall } from './BallPhysics.js';
 import { playerScale, heightScaleOf } from '../scene/Rig.js';
@@ -43,12 +44,15 @@ export class PhysicalLaunch {
    * (clean or edged) is swung re-timed (P3C, SwingTiming: fastest at contact, slowing after it), else at the legacy
    * clip rate (as P3B); faces: a clean hit is played with the stroke's physical-mode clip (P3C-2,
    * Animations.PHYSICAL_CLIPS: its face at contact re-authored), else with the legacy clip.
+   * intent (P3D-D1; none in the game yet): (sim, P) => a contact intent (ContactIntent) for the shot being planned, or
+   * null; with none, or one that asks for nothing, every decision is P3C's, bit for bit.
    */
-  constructor({ body = 'fielder', shape = 'model', retime = true, faces = true } = {}) {
+  constructor({ body = 'fielder', shape = 'model', retime = true, faces = true, intent = null } = {}) {
     this.body = body;
     this.shape = shape;
     this.retime = retime;
     this.faces = faces;
+    this.intent = intent;
     this.sweep = new BatSweep();
     this.ball = new PathBall();
     this.after = new PathBall();
@@ -81,9 +85,10 @@ export class PhysicalLaunch {
 
   /**
    * The shot as BatSweep plays it (the view draws the same: MatchView.shadowSpec). A hit's swing is re-timed (retime,
-   * when the launcher re-times); a miss, a leave and a block keep the legacy clip rate.
+   * when the launcher re-times); a miss, a leave and a block keep the legacy clip rate. intent: the shot's contact
+   * intent (normalized, or null), its phase and speed for the re-timing (SwingTiming.planTiming).
    */
-  shotSpec(sim, P, track) {
+  shotSpec(sim, P, track, intent = null) {
     const sh = sim.shot, o = sh.outcome, legacy = shotClipFor(sh.shotId, sh.foot, sh.stepOut);
     // a clean hit's stroke with its own face (Animations.PHYSICAL_CLIPS, when the launcher re-authors the faces)
     const clip = this.faces && o?.result === 'clean' ? PHYSICAL_CLIPS[legacy] || legacy : legacy;
@@ -93,14 +98,16 @@ export class PhysicalLaunch {
       clip, t0: sh.pressT, rate, aim: null,
       x: BATTER_X + (sim.guard || 0), z: STANCE_Z, yaw: Math.PI / 2, scale,
       missed: o?.result === 'miss' && clip !== 'shot_leave', body: P.body, feet: null, shuffle: track,
-      retime: this.retime && hit ? planTiming(clip, { t0: sh.pressT, tContact: sh.contact.t, rate, scale, body: P.body }) : null,
+      retime: this.retime && hit ? planTiming(clip, { t0: sh.pressT, tContact: sh.contact.t, rate, scale, body: P.body, ...timingParams(intent) }) : null,
     };
   }
 
   /**
    * At the shot's start (the sim's outcome decided, sim.shot.outcome): the swing, the contact, the gate and the
    * launch. Returns the decision (also sim.physical.decision): { eligible, why, aim (for the view, or null: it aims
-   * itself), spec, contact, launch }. No RNG, nothing in the sim changed but the decision itself.
+   * itself), spec, contact, launch }, and intent (only when the launcher's intent asked for something: as normalized).
+   * No RNG, nothing in the sim changed but the decision itself. An intent that is not valid (ContactIntent) is turned
+   * away ('bad intent': the view aims itself and the legacy launch stands).
    */
   plan(sim) {
     const P = sim.physical, sh = sim.shot, o = sh?.outcome;
@@ -112,19 +119,27 @@ export class PhysicalLaunch {
     const w = P.drawn?.();
     if (w) { P.body = w.body; P.shape = w.shape; }
     const track = P.shuffle.freeze((sim.guard || 0) / P.hs, sh.pressT);
-    const spec = this.shotSpec(sim, P, track);
-    d.spec = spec;
     const finish = why => { d.why = why; d.ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0; return d; };
+    // the contact intent (P3D-D1): none unless the launcher was given one
+    let intent = null, bad = null;
+    if (this.intent) {
+      try { intent = normalizeIntent(this.intent(sim, P)); } catch (e) { bad = e.message; }
+      if (intent) d.intent = intent;
+    }
+    const spec = this.shotSpec(sim, P, track, intent);
+    d.spec = spec;
+    if (bad) return finish(`bad intent: ${bad}`);
     if (spec.clip === 'shot_leave' || o.result === 'leave') return finish('leave');
     if (o.result === 'miss') return finish('miss');
     // a defensive block's dodging foot is moved clear of the drawn pads (PlayerModel.aimShot): the view aims it
     if (DEFENCE_AIM[spec.clip]) return finish(o.result === 'clean' ? 'block' : 'edge');
     const tContact = sh.contact.t, path = sim.plan.path;
     this.sweep.setShot(spec);
-    const plan = planAim({ sweep: this.sweep, shot: spec, outcome: o, path, tRelease: sim.tRelease, tContact, shape: P.shape });
+    const plan = planAim({ sweep: this.sweep, shot: spec, outcome: o, path, tRelease: sim.tRelease, tContact, shape: P.shape, ...aimParams(intent, spec.retime, spec.t0, tContact) });
     if (!plan) return finish(o.result === 'clean' ? 'no aim' : 'edge');
     const a = plan.aim;
     d.aim = { clip: a.clip, d: copy3(a.d), t: a.t, sigma: a.sigma, miss: null, missT: 0, twist: a.twist || 0 };
+    if (a.yaw) { d.aim.yaw = a.yaw; if (a.pivot) d.aim.pivot = a.pivot.slice(); }
     d.residualMm = r6(Math.hypot(plan.residual[0], plan.residual[1], plan.residual[2]) * 1000);
     spec.aim = d.aim;   // the swing as the view draws it (an edge's too)
     if (o.result !== 'clean') return finish('edge');

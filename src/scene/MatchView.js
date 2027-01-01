@@ -367,6 +367,7 @@ export class MatchView {
     if (simAim && simAim.clip === clip) {
       m.setBatAim(clip, simAim.d.slice(), { t: simAim.t, sigma: simAim.sigma });
       if (simAim.twist) m.batAim.twist = simAim.twist;
+      if (simAim.yaw) { m.batAim.yaw = simAim.yaw; if (simAim.pivot) m.batAim.pivot = simAim.pivot.slice(); }   // a contact intent's (P3D-D1)
       return;
     }
     // sync mode (BatContact, P3A): the swing aimed so the bat drawn meets the ball as the sim's outcome says, at its

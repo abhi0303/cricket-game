@@ -76,12 +76,15 @@ export function clipPath(clip, body = 'fielder') {
  * The re-timing of stroke `clip` played at sim time t0 to meet the ball at tContact (Motion.retimedClipTime's R), or
  * null if the clip is not re-timed. rate: the clip's legacy rate (SwingAim.shotRate), whose pace after the follow-
  * through it keeps; scale: the player's (the bat's speeds are m/s at that scale); body: as clipPath.
+ * P3D-D1 (ContactIntent, nothing sets them yet): phase (s), the contact key is reached at tContact - phase instead of
+ * at tContact (R.phase, only when set), so the ball is met that far past the key (or, < 0, short of it); speed (m/s at
+ * the player's size), the bat's middle at the key instead of the stroke's own (RETIME.speedPerPower x its power).
  */
-export function planTiming(clip, { t0, tContact, rate, scale = 1, body = 'fielder' }) {
+export function planTiming(clip, { t0, tContact, rate, scale = 1, body = 'fielder', phase = 0, speed = null }) {
   const shot = RETIME.clips[clip];
   if (!shot) return null;
-  const P = clipPath(clip, body), T = Math.max(0.03, tContact - t0);
-  const V = RETIME.speedPerPower * SHOTS[shot].power / (scale || 1);   // root units per sim second
+  const P = clipPath(clip, body), T = Math.max(0.03, (phase ? tContact - phase : tContact) - t0);
+  const V = (speed != null ? speed : RETIME.speedPerPower * SHOTS[shot].power) / (scale || 1);   // root units per sim second
   // before contact: a swing of nominal length Tn at contact speed V; played early, the batter holds first; played
   // late, the swing starts faster (alpha up to alphaMax), then starts further into the clip (tau0: a shorter
   // backswing), and only then is it faster than V (alpha up to 1, then vc above V)
@@ -110,5 +113,7 @@ export function planTiming(clip, { t0, tContact, rate, scale = 1, body = 'fielde
     p = Math.min(12, (vc - vend) * F / (Af - vend * F) - 1);
     if (p < 0) { p = 0; F = Af / ((vend + vc) / 2); }
   }
-  return { clip, T, hold, Tsw, alpha, vc, V, tau0, s0: P.sC - A, tauC: CONTACT_T, sC: P.sC, tauF: P.tauF, F, p, vend, pace, s: P.s, step: P.step };
+  const R = { clip, T, hold, Tsw, alpha, vc, V, tau0, s0: P.sC - A, tauC: CONTACT_T, sC: P.sC, tauF: P.tauF, F, p, vend, pace, s: P.s, step: P.step };
+  if (phase) R.phase = phase;
+  return R;
 }

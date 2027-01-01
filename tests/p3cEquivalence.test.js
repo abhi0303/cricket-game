@@ -54,3 +54,12 @@ test('P3D-D1: with the P3D parameters at their defaults the physical launch deci
     assert.deepEqual(bad.slice(0, 10), [], `${shape}: ${bad.length} of ${want[shape].length} differ`);
   }
 });
+
+test('P3D-D1: a launcher whose intent asks for nothing (none, empty, all zero) decides exactly as P3C too', () => {
+  const NEUTRAL = [() => null, () => ({}), () => ({ phase: 0, speed: null, yaw: 0, pivot: [0.3, 0.1], twist: 0 })];
+  let k = 0;
+  const got = hashes(shape => new PhysicalLaunch({ shape, intent: (sim, P) => NEUTRAL[k++ % NEUTRAL.length](sim, P) }).warm());
+  assert.ok(k > 100, `the intent was asked for (${k} times)`);
+  const want = JSON.parse(readFileSync(FIXTURE, 'utf8')).hashes;
+  for (const shape of Object.keys(want)) assert.deepEqual(got[shape], want[shape], shape);
+});

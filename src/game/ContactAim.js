@@ -101,8 +101,11 @@ export const CALIBRATED = { along: [0.36, 0.78], squareDeg: 30, twistMax: 60 * M
  * - a thin edge met glancing, from the ball's velocity relative to the bat.
  * Returns { local, along, twist, aim, residual, u } (aim: BatSweep's, without a block's foot fix), or null for a miss
  * or a leave (the legacy aim). sweep: a BatSweep with the shot set (aim null).
+ * P3D-D1, a physical launch's contact intent (ContactIntent.aimParams; the defaults are P3C's aim): ct and at, the clip
+ * time and the aim's clock at contact when the ball is met off the contact key; yaw and pivot, the swing turned
+ * (BatSweep.solveAim); twist0, the face's turn the correction starts from.
  */
-export function planAim({ sweep, shot, outcome, path, tRelease, tContact, shape = 'model' }) {
+export function planAim({ sweep, shot, outcome, path, tRelease, tContact, shape = 'model', ct = CONTACT_T, at = ct, yaw = 0, pivot = null, twist0 = 0 }) {
   if (shot.clip === 'shot_leave' || !outcome || outcome.result === 'miss') return null;
   const ballAt = t => toRoot(path.at(Math.max(0, t - tRelease)).p, shot);
   const ball = ballAt(tContact), C = CALIBRATED, clean = outcome.result !== 'edge';
@@ -110,15 +113,15 @@ export function planAim({ sweep, shot, outcome, path, tRelease, tContact, shape 
   const vBall = [vb.x * c - vb.z * sn, vb.y, vb.x * sn + vb.z * c];   // the ball's velocity in root space (directions)
   const f = { H: [0, 0, 0], T: [0, 0, 0], x: [0, 0, 0], y: [0, 0, 0], z: [0, 0, 0], sweet: [0, 0, 0] };
   const fa = { ...f, H: [0, 0, 0], T: [0, 0, 0], x: [0, 0, 0], y: [0, 0, 0], z: [0, 0, 0] }, fb = { ...fa, H: [0, 0, 0], T: [0, 0, 0], x: [0, 0, 0], y: [0, 0, 0], z: [0, 0, 0] };
-  let along = null, twist = 0, u = null, aim = null, local = null;
+  let along = null, twist = twist0, u = null, aim = null, local = null;
   for (let round = 0; round < C.rounds; round++) {
     local = aimTarget(outcome, shape, shot.scale, u);
-    aim = sweep.solveAim(shot.clip, ball, { local, passes: C.passes, along, twist, measure: true });
+    aim = sweep.solveAim(shot.clip, ball, { local, passes: C.passes, along, twist, measure: true, ct, at, yaw, pivot });
     if (!aim) return null;
     // the ball's velocity relative to the bat's point at its centre, at contact (root space)
     const keep = sweep.shot;
     sweep.setShot({ ...shot, aim });
-    sweep.batAt(shot.clip, CONTACT_T, f, aim);
+    sweep.batAt(shot.clip, ct, f, aim, null, at);
     const [lx, lz] = local(aim.along, f.y, f.z), h = 1e-4 * (shot.rate || 1);
     const A = sweep.rootAt(tContact - 1e-4, fa, aim), B = sweep.rootAt(tContact + 1e-4, fb, aim);
     sweep.setShot(keep);

@@ -1051,3 +1051,94 @@ Launcher options for comparisons: `{retime:false, faces:false}` (P3B), `{faces:f
 6. **The front pad in line:** 31 % of human clean hits (flick 69 %, punch 50 %) keep the legacy launch.
 7. **Lofted and sweep launches are hot:** lofted mean 34.1 m/s (legacy 27.8), sweep 29.6 (legacy 21.9).
 8. The physical-mode clips and the re-timing are physical-only; using them in legacy would need approval.
+
+## P3D: D0 measurement tooling and D1 contact-intent plumbing
+
+Approved on 2027-01-01: D0 and D1 only. Neither changes the game. D2 to D6 (aimed speed, faces, per-shot speeds, the
+timing model, stick levers) have not been started and need review first. The decisions from the P3D review that the
+later steps must follow:
+
+- **Cross-bat timing direction.** Pull and hook take the direction the swing itself gives. Met early, the bat is
+  further round its arc and the ball goes finer. This is the opposite of legacy, and it is intentional: legacy's
+  direction is not forced.
+- **Best-contact anchor.** Each shot's best contact is calibrated to legacy's perfect-timing median launch for that
+  shot. It is a target for the best contact only. Legacy's launch outcomes are not copied, and no physical launch is
+  steered.
+- **Out of scope for now:** batter skill or shot suitability changing the physical bat speed, power-button speed
+  changes, and extra execution noise.
+- **Lofted drive:** the reachable ±50° at first, with no extra contact poses for inside-out or across-the-line shots.
+  Stick ranges it cannot reach are reported.
+- **Deferred:** BatImpact's friction model is unchanged; no spin and no Magnus effect.
+
+### D0: tools (`scripts/verify/`, no game change)
+
+| Script | What it does |
+|---|---|
+| `lib/measure.mjs` | Shared statistics: quantiles, Spearman, least-squares slope, histograms, seeded bootstrap intervals (paired and unpaired). `targetNormal`: the face normal a wanted launch needs, using the launch speed the frictionless impact itself predicts (P3C assumed a fixed 25 m/s) |
+| `cleanHit.mjs` | Now one physical pass per bat (`--shapes model,builtin`), the human grid with the game's assisted running (`--running assist`), launch histograms and quantiles by timing class, 95 % intervals for runs and boundaries, and direction and elevation errors (median, p90) against the intended launch and against the stick. The model bat's report reproduces the P3C script exactly |
+| `timingSweep.mjs` | Every attacking shot on the same balls across a dense timing grid (−0.15 to 0.15 s), compared with the same ball played on time: by timing class, shot and error, with the fallback reasons |
+| `stickSweep.mjs` | The stick moved across each shot's range with the ball, the timing and the legacy outcome held (checked per group): slope, monotonicity, coverage, error, and the reachable stick directions |
+| `decisionDump.mjs` | Every decision `PhysicalLaunch.plan` makes on the seeded grids, with each ball's record, one JSON line each. `--compare a b` exits 1 on any difference |
+| `battingBaseline.userBall` | `assistRunning` option: the human grid with AI running instead of boundaries only |
+
+### D0: P3C baseline under the new tools (full sets, Node v24.19.0)
+
+| Set | Bat | Runs/ball L → P | P − L [95 %] | P / L [95 %] | Boundary % L → P |
+|---|---|---|---|---|---|
+| Human, boundaries only | model | 0.447 → 0.575 | 0.128 [0.100, 0.157] | 1.288 [1.218, 1.363] | 10.2 → 12.7 |
+| Human, boundaries only | built-in | 0.447 → 0.573 | 0.126 [0.099, 0.156] | 1.283 [1.214, 1.359] | 10.2 → 12.8 |
+| Human, AI running | model | 0.628 → 0.751 | 0.123 [0.098, 0.148] | 1.196 [1.152, 1.240] | 10.2 → 12.6 |
+| AI | model | 1.106 → 1.175 | 0.069 [0.039, 0.100] | 1.063 [1.035, 1.092] | 13.3 → 14.4 |
+| AI | built-in | 1.106 → 1.115 | 0.009 [−0.023, 0.039] | 1.008 [0.979, 1.036] | 13.3 → 14.2 |
+
+- **Timing** (timing sweep, model bat): launch speed as a share of on-time is 1.00 for good hits (legacy 0.79), 0.94
+  early (0.54) and 1.06 late (0.53). Physically, a mistimed clean hit keeps its speed. The aimed-speed fix (D2) and the
+  timing model (D5) are meant to address this.
+- **Stick:** the physical launch direction does not move with the stick for any shot (slope 0.00, span 0.0°). Legacy
+  follows the stick exactly (slope 1.00).
+- The target normal from the predicted speed gives a face error p50 of 4.48° (model bat, human grid). P3C's 25 m/s
+  measure gave 4.71°.
+
+### D1: the contact intent (`ContactIntent.js`), plumbing only
+
+A contact intent says how the physical swing is to meet the ball. It is fixed before the swing is planned, so
+everything after it stays physical (the re-timing, the aim, BatContact, BatImpact). Its fields are optional, and zero
+or absent means P3C's behaviour:
+
+| Field | Reaches | What it does |
+|---|---|---|
+| `phase` (s, ±0.05) | `SwingTiming.planTiming` (`R.phase`); `ContactAim.planAim` / `BatSweep.solveAim` (`ct`, `at`) | The stroke's contact key is reached `phase` before the sim's contact. Above 0, the ball is met past the key; below 0, short of it. The sim's contact time is unchanged, and the aim is at full strength at contact. It applies only to re-timed swings |
+| `speed` (m/s, 1 to 45) | `planTiming` | The bat's middle speed at the key, instead of the stroke's own (22 × power) |
+| `yaw` (rad, ±π/3), `pivot` ([x, z]) | `SwingAim.yawBat` in `aimBat`; `BatSweep.reachSphere`; `MatchView.aimStrikerShot` | The swing turned about a vertical axis, positive towards the off side, faded in and out with the aim. The view draws the same aim |
+| `twist` (rad, ±π/3) | `planAim` (`twist0`) | The face angle that the calibrated aim's correction starts from |
+
+- `PhysicalLaunch({ intent })` takes a function `(sim, P) → intent`. When an intent asks for nothing (none, `{}`, or
+  all zeros), the decision is P3C's bit for bit and has no `intent` key. An invalid intent is turned away with
+  `bad intent: …`: the view aims the shot itself and the legacy launch stands.
+- Nothing in the game makes an intent, and MatchView builds its launcher without one. This is checked by a test.
+- At small values the plumbing works end to end, tested on one straight drive:
+
+  | Intent | Launch change |
+  |---|---|
+  | `phase` +4 ms | elevation 3.2° → 11.8° |
+  | `phase` −4 ms | elevation 3.2° → −4.8° |
+  | `yaw` +0.05 rad | direction 6.3° → 11.7° |
+  | `speed` 18 m/s | launch speed 30.6 → 28.2 m/s |
+
+  In every case the contact stays within the gate. These figures show the plumbing works; they are not a calibration.
+
+### Checks (D1)
+
+- Tests: 334/334 on Node 24 (v24.19.0) and Node 20 (v20.18.2). This includes `tests/contactIntent.test.js` (14 tests)
+  and `tests/p3cEquivalence.test.js`, which hashes every decision and record on a seeded grid against a fixture
+  written from the P3C code. It checks this both with no intent and with intents that ask for nothing.
+- P0 fingerprints: 7/7 the same.
+- `decisionDump.mjs --compare` against dumps written from the P3C code: 99,958 lines (full grids, both bats), 11,312
+  (P3B launcher) and 11,079 (P3C-1 launcher). All three files are byte-identical.
+- `comparePoses.mjs`, P3C (bf40980) against D1. All identical:
+  - legacy: 282/282 comparisons, 66,429,030 values. That is the 252 compared in earlier phases, plus 30 for the five
+    physical-mode clips (P3C-2), which the older base builds did not have;
+  - both sides `?batcontact=shadow`, live: 26/26 comparisons, 7,190,718 values;
+  - both sides `?batcontact=sync`, live: 26/26 comparisons, 7,190,718 values;
+  - both sides `?batcontact=physical`, live: 26/26 comparisons, 6,951,194 values.
+- Legacy is still the default (`contactMode('')`). D1 adds no query flag, control, UI or default.

@@ -306,13 +306,14 @@ export class BatSweep {
 
   /**
    * The bat for clip `name` at clip time ct, steered by aim (default the shot's): root space, or the delivery frame
-   * with `place` ({ x, z, yaw, scale }). Null if the clip holds no bat.
+   * with `place` ({ x, z, yaw, scale }). Null if the clip holds no bat. ta: the aim's clock (SwingAim.aimBat's), for
+   * a clip time off the contact key (P3D-D1: solveAim's at); null: aimTime's.
    */
-  batAt(name, ct, out = newBatFrame(), aim = this.shot?.aim ?? null, place = null) {
+  batAt(name, ct, out = newBatFrame(), aim = this.shot?.aim ?? null, place = null, ta = null) {
     const p = this.p;
     getClip(name).sample(ct, p);
     if (!p.bat) return null;
-    if (aimApplies(aim, name)) aimBat(aim, p, ct, name, this.aimTime(ct));
+    if (aimApplies(aim, name)) aimBat(aim, p, ct, name, ta ?? this.aimTime(ct));
     // the crease shuffle's foot offsets (PlayerModel.shuffleFeet): a foot left a little past the body after moving
     // across keeps its offset through the shot; in sync mode they follow the shot's frozen track (CreaseShuffle), at
     // the sim time asked for (at), else the time this clip time is reached before contact
@@ -371,6 +372,8 @@ export class BatSweep {
     let r = clipReach(s.clip, body);
     if (s.missed && s.clip !== 'shot_leave') r = Math.max(r, clipReach(BEATEN_OF[s.clip] || 'beatenBack', body));
     if (a) r += Math.hypot(a.d[0], a.d[1], a.d[2]) + (a.miss ? Math.hypot(a.miss[0], a.miss[1], a.miss[2]) : 0) + (a.high ? 0.3 : 0);
+    // a contact intent's turn about an axis off the hips (P3D-D1): the reach, turned, moves its centre by the chord
+    if (a?.yaw && a.pivot) r += 2 * Math.hypot(a.pivot[0], a.pivot[1]) * Math.abs(Math.sin(a.yaw / 2));
     if (s.feet || s.shuffle) r += 0.05;   // the crease shuffle's feet move the hips a little
     out.c[0] = s.x; out.c[1] = HIP_HEIGHT * s.scale; out.c[2] = s.z;
     out.r = (r + 0.2) * s.scale;   // + the blade round its axis (under 9 cm) and the reach fit's slide
@@ -391,19 +394,23 @@ export class BatSweep {
    * from the worn body's pads): pass the view's footFix to reproduce it, else none is used. local: as aimShot's (the
    * ball's centre at a point of the bat's own frame, BatContact's calibrated aim); passes: aimShot makes 3; along and
    * twist: as aimShot's opts; measure: also how far the aimed point ends from the ball (aim.residual, root space).
+   * P3D-D1 (a contact intent, ContactIntent.aimParams): ct, the clip time the ball is met at (default the contact
+   * key), at, the aim's clock there (aim.t: the aim is at its full there), yaw and pivot, the swing turned
+   * (SwingAim.yawBat).
    */
-  solveAim(clip, ball, { maxShift = 0.95, footFix = null, local = null, passes = 3, measure = false, along: alongIn = null, twist = 0 } = {}) {
+  solveAim(clip, ball, { maxShift = 0.95, footFix = null, local = null, passes = 3, measure = false, along: alongIn = null, twist = 0, ct = CONTACT_T, at = ct, yaw = 0, pivot = null } = {}) {
     const c = getClip(clip), p = this.p, f = newBatFrame();
-    c.sample(CONTACT_T, p);
+    c.sample(ct, p);
     if (!p.bat) return null;
     const d = [0, 0, 0];
     const def = DEFENCE_AIM[clip];
     const high = def?.high ? clamp01((ball[1] - def.high.from) / def.high.span) : 0;
     const along = alongIn ?? SWEET - (high ? high * def.high.up : 0);
     for (let it = 0; it < passes; it++) {
-      const aim = { clip, d: d.slice(), t: CONTACT_T, sigma: 0.085, miss: null, missT: 0, footFix: footFix || [0, 0], high };
+      const aim = { clip, d: d.slice(), t: at, sigma: 0.085, miss: null, missT: 0, footFix: footFix || [0, 0], high };
       if (twist) aim.twist = twist;
-      this.batAt(clip, CONTACT_T, f, aim);
+      if (yaw) { aim.yaw = yaw; if (pivot) aim.pivot = pivot; }
+      this.batAt(clip, ct, f, aim, null, at);
       if (local) {
         const [lx, lz] = local(along, f.y, f.z);
         for (let i = 0; i < 3; i++) d[i] += ball[i] - (f.H[i] - f.y[i] * along + f.x[i] * lx + f.z[i] * lz);
@@ -411,12 +418,13 @@ export class BatSweep {
       const l = Math.hypot(d[0], d[1], d[2]);
       if (l > maxShift) for (let i = 0; i < 3; i++) d[i] *= maxShift / l;
     }
-    const aim = { clip, d, t: CONTACT_T, sigma: 0.085, miss: null, missT: 0 };
+    const aim = { clip, d, t: at, sigma: 0.085, miss: null, missT: 0 };
     if (def) { aim.footFix = footFix || [0, 0]; aim.high = high; }
     if (twist) aim.twist = twist;
+    if (yaw) { aim.yaw = yaw; if (pivot) aim.pivot = pivot.slice(); }
     if (measure) {
       // how far the aimed point still is from the ball at contact (root space): what the passes left
-      this.batAt(clip, CONTACT_T, f, aim);
+      this.batAt(clip, ct, f, aim, null, at);
       const [lx, lz] = local ? local(along, f.y, f.z) : [0, 0.05];
       aim.residual = [0, 1, 2].map(i => ball[i] - (f.H[i] - f.y[i] * along + f.x[i] * lx + f.z[i] * lz));
       aim.along = along; aim.reachMove = f.reachMove; aim.shift = Math.hypot(d[0], d[1], d[2]);
