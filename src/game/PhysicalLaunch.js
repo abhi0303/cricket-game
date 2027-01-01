@@ -22,11 +22,12 @@ import { CreaseShuffle } from './CreaseShuffle.js';
 import { batImpact, newImpact, launchAngles } from './BatImpact.js';
 import { shotClipFor, shotRate } from './SwingAim.js';
 import { planTiming, clipPath, RETIME } from './SwingTiming.js';
-import { normalizeIntent, timingParams, aimParams, nominalSpeedIntent, INTENT_LIMITS } from './ContactIntent.js';
+import { normalizeIntent, timingParams, aimParams, gameIntent, INTENT_LIMITS } from './ContactIntent.js';
+import { solveStickYaw, turnedDirection, hipsAt, STICK_REACHED_DEG } from './StickAim.js';
 import { BATTER_X, STANCE_Z } from './ShotModel.js';
 import { simulateBattedBall } from './BallPhysics.js';
 import { playerScale, heightScaleOf } from '../scene/Rig.js';
-import { CLIPS, DEFENCE_AIM, PHYSICAL_CLIPS } from '../scene/Animations.js';
+import { CLIPS, DEFENCE_AIM, PHYSICAL_CLIPS, CONTACT_T } from '../scene/Animations.js';
 
 /**
  * The gate: a bat and pad touch closer than tieMs is a tie; the contact must be within dtMs of the sim's contact time
@@ -43,8 +44,11 @@ export const GATE = { tieMs: 1, dtMs: 1, residualMm: 20, minSeparation: 0.5, aft
  */
 export const SPEED_FIT = { h: 1e-5, tol: 0.01 };
 
-/** The intent the game's physical mode plays with (MatchView; P3D-D2): every hit at its stroke's own speed. */
-export const GAME_INTENT = nominalSpeedIntent;
+/**
+ * The intent the game's physical mode plays with (MatchView): every hit at its stroke's own speed (P3D-D2,
+ * nominalSpeedIntent) and a clean hit turned where the stick asks (P3D-D3, ContactIntent.gameIntent).
+ */
+export const GAME_INTENT = gameIntent;
 
 const r6 = v => Math.round(v * 1e6) / 1e6;
 const copy3 = a => [a[0], a[1], a[2]];
@@ -134,8 +138,29 @@ export class PhysicalLaunch {
    * reached, why }, m/s).
    * No RNG, nothing in the sim changed but the decision itself. An intent that is not valid (ContactIntent) is turned
    * away ('bad intent': the view aims itself and the legacy launch stands).
+   * P3D-D3, an intent with a turn (the stick's, ContactIntent.stickTurn): the shot is planned unturned first (pass);
+   * at the contact that swing makes, the yaw whose impact launches the ball `turn` degrees further round is solved
+   * (StickAim.solveStickYaw: BatImpact.batImpact turned), and the shot is planned again with that yaw about the
+   * batter's hips (the decision returned is that one). Its launch is whatever the turned swing's own contact and
+   * impact give, and if its gate turns it away, the legacy launch stands (never the unturned swing's launch).
+   * decision.stick: { turn, base (the unturned swing: eligible, why and its launch), D0 (the unturned launch
+   * direction, at its contact), want (D0 + turn), psi (degrees), pivot, predicted, steps, dir (the turned swing's
+   * launch, if launched), reached (within STICK_REACHED_DEG of want), why }: why null, or 'limit' (the yaw at
+   * INTENT_LIMITS.yaw and still short: played so), or, with no turned swing played (the unturned decision returned,
+   * and never launched physically): 'no base contact' (the unturned swing met no ball, or the shot stopped before the
+   * contact search: a miss, an edge, a block), 'no base launch' (the impact law gives none there), 'no solve'.
    */
   plan(sim) {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const d = this.pass(sim);
+    return d.intent?.turn ? this.turned(sim, d, t0) : d;
+  }
+
+  /**
+   * One planning of the shot (P3D-D2's plan, unchanged): the swing, the contact, the gate and the launch. given: an
+   * intent already normalized to plan with instead of the launcher's own (D3's turned pass); undefined: the launcher's.
+   */
+  pass(sim, given = undefined) {
     const P = sim.physical, sh = sim.shot, o = sh?.outcome;
     const d = { eligible: false, why: null, aim: null, spec: null, contact: null, launch: null, ms: 0 };
     P.decision = d;
@@ -148,7 +173,10 @@ export class PhysicalLaunch {
     const finish = why => { d.why = why; d.ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0; return d; };
     // the contact intent (P3D-D1): none unless the launcher was given one
     let intent = null, bad = null;
-    if (this.intent) {
+    if (given !== undefined) {
+      intent = given;
+      if (intent) d.intent = intent;
+    } else if (this.intent) {
       try { intent = normalizeIntent(this.intent(sim, P)); } catch (e) { bad = e.message; }
       if (intent) d.intent = intent;
     }
@@ -241,5 +269,45 @@ export class PhysicalLaunch {
     d.eligible = true;
     return finish(null);
   }
-}
 
+  /**
+   * P3D-D3: the shot turned where the intent's turn asks (see plan). base: the unturned pass's decision; t0: when plan
+   * began (the decision's ms is the whole plan's).
+   */
+  turned(sim, base, t0) {
+    const turn = base.intent.turn, c = base.contact, L = base.launch;
+    const st = {
+      turn: r6(turn), base: { eligible: base.eligible, why: base.why, dir: L ? L.dir : null, elev: L ? L.elev : null, speed: L ? L.speed : null },
+      D0: null, want: null, psi: 0, pivot: null, predicted: null, steps: 0, dir: null, reached: false, why: null,
+    };
+    const keep = why => {
+      // no turned swing: the unturned decision, never launched physically (its launch is not what the stick asked)
+      st.why = why;
+      if (base.eligible) { base.eligible = false; base.why = `stick: ${why}`; }
+      base.stick = st;
+      base.ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+      return base;
+    };
+    if (!c?.hit) return keep('no base contact');
+    const R = { n: c.n, ballV: c.ballV, batV: c.batV, local: c.local, nLocal: c.nLocal }, scale = base.spec.scale;
+    const D0 = turnedDirection(R, scale, 0);   // the unturned swing's own launch direction (its launch's, when it has one)
+    if (D0 == null) return keep('no base launch');
+    const want = D0 + turn, sol = solveStickYaw(R, scale, want, INTENT_LIMITS.yaw);
+    st.D0 = r6(D0); st.want = r6(want); st.steps = sol.steps;
+    st.predicted = sol.predicted == null ? null : r6(sol.predicted);
+    if (sol.why === 'no solve') return keep('no solve');
+    st.psi = r6(sol.psi * 180 / Math.PI); st.why = sol.why;
+    // the pivot: the batter's hips at the stroke's contact key (the clip time at contact, off the key with a phase)
+    const { turn: _, ...rest } = base.intent, spec = base.spec;
+    const ct = aimParams(rest, spec.retime, spec.t0, sim.shot.contact.t).ct ?? CONTACT_T;
+    const pivot = hipsAt(spec.clip, ct);
+    st.pivot = [r6(pivot[0]), r6(pivot[1])];
+    const d = sol.psi ? this.pass(sim, { ...rest, yaw: sol.psi, pivot }) : base;
+    d.intent = base.intent;
+    if (d.launch) st.dir = d.launch.dir;
+    st.reached = !!d.eligible && Math.abs(((((d.launch.dir - want + 180) % 360) + 360) % 360) - 180) <= STICK_REACHED_DEG;
+    d.stick = st;
+    d.ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+    return d;
+  }
+}

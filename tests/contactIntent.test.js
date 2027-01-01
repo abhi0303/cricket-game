@@ -47,6 +47,24 @@ test('an intent with a value that is not a finite number, or beyond its limit, i
   assert.ok(normalizeIntent({ phase: L.phase, yaw: -L.yaw, twist: L.twist, speed: L.speed[1] }));
 });
 
+test('P3D-D3, the turn: degrees either way round; kept only when asked (no turn is D2\'s intent, key for key); not with a yaw', () => {
+  const L = INTENT_LIMITS;
+  assert.equal(L.turn, 180);
+  assert.equal(normalizeIntent({ turn: 0 }), null);
+  assert.deepEqual(normalizeIntent({ speed: 20, turn: 0 }), { phase: 0, speed: 20, yaw: 0, pivot: null, twist: 0 });
+  assert.ok(!('turn' in normalizeIntent({ speed: 20, turn: 0 })));
+  assert.deepEqual(normalizeIntent({ turn: -35.5 }), { phase: 0, speed: null, yaw: 0, pivot: null, twist: 0, turn: -35.5 });
+  assert.deepEqual(normalizeIntent({ speed: 20, turn: 12 }), { phase: 0, speed: 20, yaw: 0, pivot: null, twist: 0, turn: 12 });
+  assert.ok(normalizeIntent({ turn: L.turn }) && normalizeIntent({ turn: -L.turn }), 'at the limit');
+  for (const i of [{ turn: NaN }, { turn: '10' }, { turn: Infinity }, { turn: L.turn + 0.5 }, { turn: -L.turn - 0.5 }, { turn: 10, yaw: 0.1 }]) {
+    assert.throws(() => normalizeIntent(i), /contact intent/, JSON.stringify(i));
+  }
+  // the turn is the launcher's own step (PhysicalLaunch.plan): the re-timing and the aim are not given it
+  const i = normalizeIntent({ speed: 20, turn: 12 });
+  assert.deepEqual(timingParams(i), { speed: 20 });
+  assert.deepEqual(aimParams(i, null, 0, 0.14), {});
+});
+
 test('the options an intent passes on: only what it sets, the aim\'s contact time only off the contact key', () => {
   assert.deepEqual(timingParams(null), {});
   assert.deepEqual(aimParams(null, { phase: 0.004 }, 0, 0.14), {});

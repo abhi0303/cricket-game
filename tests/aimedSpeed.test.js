@@ -1,6 +1,7 @@
-// P3D-D2: a speed intent is the speed of the bat's middle at contact on the swing as drawn (aimed), and the game's
-// physical mode asks every hit for its stroke's own speed (PhysicalLaunch.GAME_INTENT). The minimum, the nominal, the
-// maximum and speeds the swing cannot reach; that nothing but the swing's speed changes; the fallbacks; frame rates.
+// P3D-D2: a speed intent is the speed of the bat's middle at contact on the swing as drawn (aimed), and D2's intent asks
+// every hit for its stroke's own speed (nominalSpeedIntent; PhysicalLaunch.GAME_INTENT adds D3's stick turn to it). The
+// minimum, the nominal, the maximum and speeds the swing cannot reach; that nothing but the swing's speed changes; the
+// fallbacks; frame rates.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { nominalSpeed, nominalSpeedIntent, INTENT_LIMITS } from '../src/game/ContactIntent.js';
@@ -14,11 +15,11 @@ import { SHOT_INPUTS, userBall } from '../scripts/battingBaseline.mjs';
 globalThis.performance ??= { now: () => Date.now() };
 const SHAPES = ['model', 'builtin'];
 const launchers = new Map();
-/** A launcher, once per options: shape, retime and intent ('game', none, or a speed in m/s for every hit). */
+/** A launcher, once per options: shape, retime and intent ('game': D2's, nominalSpeedIntent; none, or a speed in m/s for every hit). */
 function launcherOf({ shape = 'model', retime = true, intent = 'game' } = {}) {
   const key = `${shape}|${retime}|${intent}`;
   if (!launchers.has(key)) {
-    const fn = intent === 'game' ? GAME_INTENT : intent == null ? null : typeof intent === 'function' ? intent : speedFor(intent);
+    const fn = intent === 'game' ? nominalSpeedIntent : intent == null ? null : typeof intent === 'function' ? intent : speedFor(intent);
     launchers.set(key, new PhysicalLaunch({ shape, retime, intent: fn }).warm());
   }
   return launchers.get(key);
@@ -67,7 +68,8 @@ test('the game\'s intent asks a hit, clean or edged, for its stroke\'s own speed
   assert.deepEqual(nominalSpeedIntent(sim('cut', 'clean')), { speed: nominalSpeed('cut') });
   assert.deepEqual(nominalSpeedIntent(sim('lofted', 'edge')), { speed: nominalSpeed('lofted') });
   for (const s of [sim('cut', 'miss'), sim('leave', 'leave'), sim('defend', 'clean'), sim('defend', 'edge'), { shot: null }, null]) assert.equal(nominalSpeedIntent(s), null, JSON.stringify(s));
-  assert.equal(GAME_INTENT, nominalSpeedIntent);
+  // P3D-D3: the game's intent adds only the stick's turn; with the stick at the shot's own direction it is D2's, itself
+  for (const shotId of ['cut', 'lofted']) for (const result of ['clean', 'edge']) { const s = { shot: { shotId, dirDeg: SHOTS[shotId].dir, outcome: { result } } }; assert.deepEqual(GAME_INTENT(s), nominalSpeedIntent(s)); }
   // what a hit's decision keeps of it: a speed and nothing else (no phase, turn, pivot or twist)
   const { d } = ball(PERFECT);
   assert.deepEqual(d.intent, { phase: 0, speed: nominalSpeed('straightDrive'), yaw: 0, pivot: null, twist: 0 });

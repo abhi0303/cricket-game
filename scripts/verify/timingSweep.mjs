@@ -10,7 +10,7 @@
 // P3D acceptance measures (timing differentiation: T1, T2, T4, T5; measured here, not judged).
 //
 //   node scripts/verify/timingSweep.mjs [--quick] [--seeds 1001,1015] [--step 0.01] [--shapes model,builtin]
-//        [--running assist] [--launcher '{}'] [--intent game|none|speed=N] [--out file.json]
+//        [--running assist] [--launcher '{}'] [--intent game|d2|none|speed=N] [--out file.json]
 import { writeFileSync } from 'node:fs';
 import { SHOT_INPUTS, userBall } from '../battingBaseline.mjs';
 import { PhysicalLaunch } from '../../src/game/PhysicalLaunch.js';
@@ -21,7 +21,7 @@ globalThis.performance ??= { now: () => Date.now() };
 const arg = k => (i => (i > 0 ? process.argv[i + 1] : null))(process.argv.indexOf(k));
 const QUICK = process.argv.includes('--quick'), OUT = arg('--out');
 const OPTS = arg('--launcher') ? JSON.parse(arg('--launcher')) : {};
-const INTENT = intentOption(arg('--intent') ?? undefined);   // P3D-D2: game (default), none (P3C) or speed=N
+const INTENT = intentOption(arg('--intent') ?? undefined);   // game (default: D3, speed and stick turn), d2 (speed only), none (P3C) or speed=N
 const SHAPES = (arg('--shapes') || OPTS.shape || 'model').split(',');
 const RUNNING = arg('--running') || 'none';
 const [S0, S1] = (arg('--seeds') || (QUICK ? '1001,1003' : '1001,1015')).split(',').map(Number);

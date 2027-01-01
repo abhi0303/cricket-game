@@ -23,9 +23,12 @@
 // AI runs for the human batter, so the runs are run as well as hit; without it only boundaries score). Plus 30 / 60 /
 // 144 Hz agreement. P3D-D2: --intent (game, the default: the game's physical mode; none: P3C's swing; speed=N), and
 // the speeds at the sim's contact: the aimed bat middle's (what a speed intent sets), the bat's at the contact point,
-// the relative impact speed, with the speed intent's result (asked, reached, or why not).
+// the relative impact speed, with the speed intent's result (asked, reached, or why not). P3D-D3: the stick's turn
+// (decision.stick) per set, bat and shot: the relative error (the launch against the unturned swing's launch plus the
+// turn), the absolute error (against dirDeg) kept apart, eligibility kept and gained against the unturned swing, the
+// elevation and speed the turn changes, the yaw, and why turned swings fell back to the legacy launch.
 //
-//   node scripts/verify/cleanHit.mjs [--quick] [--no-cpu] [--launcher '{"retime":false}'] [--intent game|none|speed=N] [--shapes model,builtin]
+//   node scripts/verify/cleanHit.mjs [--quick] [--no-cpu] [--launcher '{"retime":false}'] [--intent game|d2|none|speed=N] [--shapes model,builtin]
 //        [--running assist] [--boot 2000] [--out file.json]
 import { writeFileSync } from 'node:fs';
 import { CONFIG, SHOT_INPUTS, runCpu, userBall } from '../battingBaseline.mjs';
@@ -40,7 +43,7 @@ globalThis.performance ??= { now: () => Date.now() };
 const arg = k => (i => (i > 0 ? process.argv[i + 1] : null))(process.argv.indexOf(k));
 const QUICK = process.argv.includes('--quick'), NO_CPU = process.argv.includes('--no-cpu'), OUT = arg('--out');
 const OPTS = arg('--launcher') ? JSON.parse(arg('--launcher')) : {};
-const INTENT = intentOption(arg('--intent') ?? undefined);   // P3D-D2: game (default), none (P3C) or speed=N
+const INTENT = intentOption(arg('--intent') ?? undefined);   // game (default: D3, speed and stick turn), d2 (speed only), none (P3C) or speed=N
 const SHAPES = (arg('--shapes') || OPTS.shape || 'model').split(',');
 const RUNNING = arg('--running') || 'none';
 const BOOT = +(arg('--boot') || 2000);
@@ -82,6 +85,8 @@ function collect(d, sim, launcher, lateBall) {
     rate: spec?.rate ?? null, T: sh ? sh.contact.t - sh.pressT : null, twistDeg: d.aim ? (d.aim.twist || 0) * DEG : null, residualMm: d.residualMm ?? null,
     dirDeg: sh?.dirDeg ?? null, scale: spec?.scale ?? null, retime: spec?.retime ? 1 : 0,
     spReq: d.speed?.requested ?? null, spReached: d.speed ? d.speed.reached : null, spWhy: d.speed?.why ?? null, spAimed0: d.speed?.aimed0 ?? null,
+    pDir: L?.dir ?? null, pElev: L?.elev ?? null, pSpeed: L?.speed ?? null,
+    st: d.stick ? { turn: d.stick.turn, want: d.stick.want, psi: d.stick.psi, why: d.stick.why, reached: d.stick.reached, base: d.stick.base } : null,
   };
   // the aimed bat middle's speed at the sim's contact, on the swing as drawn (what a speed intent sets; P3D-D2), and
   // at the contact BatContact found (within GATE.dtMs of it), against the stroke's own speed (ContactIntent.nominalSpeed)
@@ -258,7 +263,25 @@ function analyse(shape) {
     user: { all: reach(asked.filter(r => r.set === 'user')), shotTiming: Object.fromEntries(Object.entries(groupBy(asked.filter(r => r.set === 'user'), r => `${r.shot} ${timingOf(r)}`)).map(([k, g]) => [k, reach(g)])) },
     cpu: { all: reach(asked.filter(r => r.set !== 'user')), shotTiming: Object.fromEntries(Object.entries(groupBy(asked.filter(r => r.set !== 'user'), r => `${r.shot} ${timingOf(r)}`)).map(([k, g]) => [k, reach(g)])) },
   };
-  return { summary, outcomes, ci, hist, launches, decisions, speedIntent, fps: fpsCheck(launchers[shape]) };
+  // P3D-D3: the stick's turn, per set and shot (clean hits with a turn)
+  const stickOf = list => {
+    const T = list.filter(r => r.st), ok = T.filter(r => r.eligible), both = ok.filter(r => r.st.base.eligible);
+    const rel = ok.filter(r => r.st.want != null).map(r => Math.abs(wrap(r.pDir - r.st.want))), abs = list.filter(r => r.eligible).map(r => Math.abs(wrap(r.pDir - r.dirDeg)));
+    const cnt = a => Object.fromEntries(Object.entries(groupBy(a, x => x)).map(([k, g]) => [k, g.length]).sort((a, b) => b[1] - a[1]));
+    return {
+      clean: list.length, turned: T.length, launched: ok.length, rel: tri3(rel), relN: rel.length, abs: tri3(abs),
+      baseOk: T.filter(r => r.st.base.eligible).length, kept: both.length, baseNo: T.filter(r => !r.st.base.eligible).length, gained: ok.filter(r => !r.st.base.eligible).length,
+      dElev: tri3(both.map(r => Math.abs(r.pElev - r.st.base.elev))), dSpeed: tri3(both.map(r => 100 * Math.abs(r.pSpeed / r.st.base.speed - 1))),
+      psi: tri3(T.map(r => Math.abs(r.st.psi))), psiMax: T.length ? Math.max(...T.map(r => Math.abs(r.st.psi))) : null,
+      why: cnt(T.filter(r => r.st.why).map(r => r.st.why)), lost: cnt(T.filter(r => r.st.base.eligible && !r.eligible).map(r => r.why)),
+    };
+  };
+  const cleanRows = rows.filter(r => r.shape === shape && r.res === 'clean');
+  const stick = Object.fromEntries(['user', 'cpu'].map(set => {
+    const L = cleanRows.filter(r => (set === 'user' ? r.set === 'user' : r.set !== 'user'));
+    return [set, { all: stickOf(L), shot: Object.fromEntries(Object.entries(groupBy(L, r => r.shot)).map(([k, g]) => [k, stickOf(g)])) }];
+  }));
+  return { summary, outcomes, ci, hist, launches, decisions, speedIntent, stick, fps: fpsCheck(launchers[shape]) };
 }
 
 const tri3 = a => ({ n: fin(a).length, p10: q(a, 0.1), p50: q(a, 0.5), p90: q(a, 0.9) });
@@ -422,6 +445,15 @@ for (const shape of SHAPES) {
     for (const [set, R] of [['human', SI.user.all], ['AI', SI.cpu.all]]) if (R.asked) P(`| ${set} | ${R.asked} | ${R.reached} | ${whyTxt(R.why)} | ${t3r(R.before)} | ${t3r(R.after)} |`);
     const miss = [...Object.entries(SI.user.shotTiming).map(([k, R]) => ['human', k, R]), ...Object.entries(SI.cpu.shotTiming).map(([k, R]) => ['AI', k, R])].filter(([, , R]) => R.reached < R.asked);
     P(`\nShot and timing groups with a speed not reached: ${miss.length ? miss.map(([set, k, R]) => `${set} ${k} ${R.asked - R.reached} of ${R.asked} (${whyTxt(R.why)})`).join('; ') : 'none'}.`);
+  }
+  const ST = A[shape].stick;
+  if (ST.user.all.turned || ST.cpu.all.turned) {
+    const t3r = x => `${f1(x.p10)} / ${f1(x.p50)} / ${f1(x.p90)}`, t2 = x => `${f2(x.p50)} / ${f2(x.p90)}`, w = o => Object.entries(o).slice(0, 3).map(([k, n]) => `${k} ${n}`).join(', ') || '–';
+    P(`\n### The stick's turn (${shape}, clean hits; P3D-D3)\n\nRelative: |launch − want| (want: the unturned swing's launch plus the turn), p50 / p90 of the launched turned hits. Absolute: |launch − dirDeg| of every launched clean hit (the shot's anchor, not the stick). Kept / gained: against the unturned swing (launched by both / launched only turned). Δelev, Δspeed %, |ψ|: p10 / p50 / p90. Stick: the turn's outcome where not solved; lost to: the turned swing's fallback where the unturned one launched.\n\n| Set | Shot | Clean | Turned | Launched | Rel. p50 / p90 | Abs. p50 / p90 | Kept | Gained | \\|Δelev\\| | \\|Δspeed\\| % | \\|ψ\\| (max) | Stick | Lost to |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|`);
+    for (const [set, S] of [['human', ST.user], ['AI', ST.cpu]]) for (const [k, x] of [['all', S.all], ...Object.entries(S.shot).sort((a, b) => b[1].clean - a[1].clean)]) {
+      if (!x.clean) continue;
+      P(`| ${set} | ${k} | ${x.clean} | ${x.turned} | ${x.launched} | ${t2(x.rel)} | ${t2(x.abs)} | ${x.kept}/${x.baseOk} | ${x.gained}/${x.baseNo} | ${t3r(x.dElev)} | ${t3r(x.dSpeed)} | ${t3r(x.psi)} (${f1(x.psiMax)}) | ${w(x.why)} | ${w(x.lost)} |`);
+    }
   }
   P(`\n## 30 / 144 Hz against 60 Hz (${shape})\n\n\`\`\`json\n` + JSON.stringify(fps) + '\n```');
 }

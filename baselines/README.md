@@ -1052,11 +1052,12 @@ Launcher options for comparisons: `{retime:false, faces:false}` (P3B), `{faces:f
 7. **Lofted and sweep launches are hot:** lofted mean 34.1 m/s (legacy 27.8), sweep 29.6 (legacy 21.9).
 8. The physical-mode clips and the re-timing are physical-only; using them in legacy would need approval.
 
-## P3D: D0 measurement tooling, D1 contact-intent plumbing, D2 aimed speed
+## P3D: D0 measurement tooling, D1 contact-intent plumbing, D2 aimed speed, D3 stick direction
 
-Approved on 2027-01-01: D0 and D1, which change nothing in the game, then D2 (aimed speed), which changes only the
-experimental physical mode (`?batcontact=physical`). D3 to D6 (faces, per-shot speeds, the timing model, stick levers)
-have not been started and need review first. The decisions from the P3D review that the later steps must follow:
+Approved on 2027-01-01: D0 and D1, which change nothing in the game, then D2 (aimed speed) and D3 (the stick's
+direction), which change only the experimental physical mode (`?batcontact=physical`). D3 awaits review. The faces
+phase and D4 to D6 have not been started and need review first. The decisions from the P3D review that the later
+steps must follow:
 
 - **Cross-bat timing direction.** Pull and hook take the direction the swing itself gives. Met early, the bat is
   further round its arc and the ball goes finer. This is the opposite of legacy, and it is intentional: legacy's
@@ -1384,3 +1385,235 @@ contact within `GATE.dtMs` of it, and there the middle's speed can differ:
 - Cost: `plan()` takes 1.04 ms p50 and 1.55 ms p95, against P3C's 0.93 and 1.44 (model bat). It runs once per shot,
   not per frame.
 - Legacy is still the default (`contactMode('')`). D2 adds no query flag, control, UI or default.
+
+### D3: the stick's direction (`StickAim.js`, `ContactIntent.stickTurn`, `PhysicalLaunch.plan`)
+
+Done on 2027-01-01, awaiting review. D3 changes only physical mode: the launch now follows the stick. Before D3 the
+physical plan never read the stick (`dirDeg`): every stick value gave the same physical launch (slope 0.00). Legacy
+stays the default, and nothing outside `?batcontact=physical` changes.
+
+**What the stick asks.** `stickTurn(sim)` = wrap(`dirDeg` − `SHOTS[shot].dir`), in degrees, + off side.
+- `dirDeg` is the sim's direction as it always was: the stick's lean through the aim assist (`assistAim`), a centred
+  stick's gap (`pickGap`), the AI's `pickGap`.
+- There is a turn only for a clean hit on a re-timed stroke (one with a nominal speed).
+- `gameIntent(sim)` is D2's `nominalSpeedIntent(sim)` plus `turn`, and only when the turn is not 0. With the stick at
+  the shot's own direction it is D2's intent, key for key. `GAME_INTENT` is now `gameIntent`.
+- The intent's new field `turn` is degrees within ±180 (`INTENT_LIMITS.turn`). It can't be combined with a `yaw`.
+
+**How the swing is turned.** One lever, the yaw, about the hips. No twist, no new poses. D2's speed, the face
+correction and each shot's swing and timing are unchanged.
+
+1. Plan the swing without the turn, exactly as D2 (`PhysicalLaunch.pass`): its contact C₀ and launch direction D₀.
+2. want = D₀ + turn.
+3. Solve the yaw ψ on the impact law (`StickAim.solveStickYaw`, `BatImpact.batImpact`). At C₀, the bat's normal and
+   velocity turn together about the vertical; the ball's velocity and the contact point don't.
+   - Secant steps, starting at ψ = −(D(0) − want) (a gain of one). A step to a yaw where the law gives no launch (too
+     fast, not approaching) is halved back towards the last one that did.
+   - Tolerance 1e-4°, at most 12 steps, |ψ| ≤ `INTENT_LIMITS.yaw` (60°, D1's limit; no ±50° cap).
+   - Deterministic, no RNG.
+4. Plan again with the intent { D2's speed, yaw ψ, pivot }. The pivot is the clip's hips at the contact key
+   (`StickAim.hipsAt`, root space). The swing as drawn is turned (`SwingAim.yawBat`). The launch is whatever that
+   swing's own contact and impact give: nothing sets or corrects it.
+
+The law's own gain is 1.3 to 2: a glancing contact behaves like a mirror. The launch does not depend on the pivot,
+because the aim brings the turned bat's middle to the ball wherever it turns about.
+
+Conventions (as BatImpact): delivery frame x + off side, y up, z towards the batter; direction = atan2(vₓ, −v_z) in
+degrees, 0 straight back. + ψ turns root +x (towards the bowler) towards +z (off side), which is + direction.
+
+**`decision.stick`** (only when a turn was asked):
+- `turn`; `base`: the unturned swing's { eligible, why, dir, elev, speed };
+- `D0`, `want`, `psi` (degrees), `pivot`, `predicted` (the law's direction at ψ), `steps`;
+- `dir`: the turned swing's launch direction; `reached`: launched within 1° of `want` (`STICK_REACHED_DEG`, a report
+  only);
+- `why`: null, `limit` (ψ held at 60°, the swing still played), `no solve`, `no base contact` or `no base launch`.
+
+`decision.ms` covers both passes.
+
+**Fallbacks.** The unturned physical launch is never used for a turned hit.
+- The turned swing fails the gate (front pad first, re-contact…): its own reason is the decision's `why`, and the
+  ball takes the legacy launch.
+- No solve, no base contact or no base launch: the decision's `why` is `stick: <reason>` when the unturned swing was
+  eligible, and the ball takes the legacy launch.
+
+**The RNG and `pickGap`.** `plan()` draws nothing from the RNG, with the stick held or centred. `pickGap` draws from
+the sim's RNG, as before D3:
+- a centred stick (|sx| < 0.2) on Easy and Normal, in `inputShot`;
+- every AI shot, in its choice.
+
+Both draws happen before the plan, and their number is unchanged; D3 only reads the `dirDeg` they set. So a centred
+stick's turn is the gap `pickGap` drew, and the physical direction now depends on that draw, as legacy's always did.
+On Hard there is no aim assist: a centred stick is the shot's own direction, turn 0, which is D2's swing.
+
+**Tools.**
+- `lib/measure.mjs`: `--intent d2` (D2's speed-only intent). `game`, the default, is now D3's.
+- `stickSweep.mjs`: relative error, kept and gained, Δelev, Δspeed and ψ per shot; every 10° bin of `dirDeg`; and
+  `--disc`, the whole stick disc (3 buttons × 7 sy × 9 sx).
+- `cleanHit.mjs`: a section on the stick's turn for human and AI batting.
+- `stickLive.mjs` (new): the drawn bat of turned shots in a live match (below).
+
+**Relative and absolute error.** Relative error is |launch − want|: whether the ball turns as far as the stick asks
+from where the unturned swing sends it. Absolute error is |launch − `dirDeg`|. It also contains the unturned swing's
+own offset from the shot's direction (the anchor), which D3 does not correct. That offset is about 19 to 27° for the
+cover drive, 58 to 72° for the flick, 48° for the pull and 89° for the hook. No per-shot yaw offsets are added for
+it.
+
+### Results (D3, full sets, Node v24.19.0)
+
+**Stick sweep** (`stickSweep.mjs`): 7,290 human balls per bat in 810 groups (one ball, shot and timing; every stick
+value). D2 was measured with the same tool, `--intent d2`. Model bat:
+
+| Shot | Slope D2 → D3 | Abs. error p50 / p90 D2 → D3 | Rel. error p50 / p90 | Kept | Gained | \|Δelev\| p50 / p90 | \|Δspeed\| % p50 / p90 | \|ψ\| p50 / max | Launched across the stick D2 → D3 |
+|---|---|---|---|---|---|---|---|---|---|
+| straightDrive | 0.00 → 1.00 | 6.3 / 8.0 → 6.3 / 7.9 | 0.00 / 0.00 | 164/164 | 0/120 | 0.0 / 0.0 | 0.0 / 0.0 | 0.3 / 0.4 | 0.58 → 0.58 |
+| coverDrive | 0.00 → 1.00 | 4.2 / 8.8 → 18.9 / 28.8 | 0.07 / 0.29 | 283/301 | 34/70 | 0.1 / 0.3 | 2.9 / 7.2 | 16.5 / 20.7 | 0.81 → 0.85 |
+| flick | 0.00 → 1.00 | 52.2 / 56.2 → 69.6 / 70.8 | 0.19 / 2.96 | 112/119 | 40/322 | 0.2 / 0.3 | 1.4 / 1.9 | 14.3 / 30.0 | 0.27 → 0.34 |
+| punch | 0.00 → 1.00 | 7.5 / 11.3 → 0.6 / 4.1 | 0.00 / 0.04 | 64/64 | 0/128 | 0.1 / 0.1 | 0.7 / 1.4 | 4.4 / 7.2 | 0.33 → 0.33 |
+| cut | 0.00 → 1.00 | 23.2 / 24.3 → 4.5 / 4.5 | 0.00 / 0.00 | 7/7 | 0/63 | 0.4 / 0.4 | 3.5 / 3.7 | 14.3 / 21.6 | 0.10 → 0.10 |
+| pull | 0.00 → 1.00 | 51.5 / 82.3 → 48.1 / 48.2 | 0.00 / 0.27 | 35/35 | 2/28 | 0.1 / 1.8 | 0.5 / 7.1 | 1.9 / 20.8 | 0.56 → 0.59 |
+| hook | 0.00 → 1.00 | 91.9 / 100.3 → 88.7 / 88.7 | 0.00 / 0.02 | 54/54 | 0/0 | 0.2 / 0.5 | 0.7 / 1.8 | 3.1 / 7.1 | 1.00 → 1.00 |
+| lofted | 0.00 → 1.00 | 45.3 / 64.9 → 2.0 / 3.1 | 0.01 / 0.11 | 511/594 | 139/324 | 2.1 / 5.1 | 2.1 / 6.5 | 27.1 / 48.4 | 0.65 → 0.71 |
+| sweep | 0.00 → 1.00 | 30.8 / 50.4 → 5.3 / 8.6 | 0.06 / 0.89 | 951/1026 | 75/144 | 0.1 / 0.6 | 2.8 / 7.2 | 20.5 / 44.2 | 0.88 → 0.88 |
+
+- The built-in bat gives the same picture. Slope 1.00, except flick 0.94 and cut 1.05. Relative error p90 is at most
+  2.62°. Absolute error p50: lofted 45.1 → 2.2, sweep 30.9 → 5.9, punch 7.4 → 0.8, cut 22.6 → 3.9, cover drive
+  4.2 → 19.2, flick 52.3 → 70.0.
+- Kept: of the clean balls the unturned swing launched, the share the turned one still launches. Gained: of those it
+  didn't, the share it now does. Where a turned swing is lost, it is to the gate: mostly front pad first and pad after
+  impact (lofted, sweep), and unreachable aim (cover drive).
+- No turn ended as `no solve` or `limit` in the sweep.
+- Lofted shots stay reachable beyond ±50°, as measured. Every 10° bin the stick reaches from −70° to +80° is launched
+  on 52 to 89 % of its clean balls (both bats). Its absolute error p50 is 1.2 to 2.4°, and |ψ| p50 runs from 1.3°
+  (−10..0) to 41° (70..80).
+- Sweep (model bat): every bin the stick reaches from −150° to −50° is launched on 72 to 98 %, with absolute error
+  p50 4.0 to 6.1° and |ψ| p50 up to 39°.
+- The tool prints every shot's 10° bins and the whole stick disc (`--disc`).
+
+**Human grid and AI matches** (`cleanHit.mjs`, clean hits with a turn asked):
+
+| Set, bat | Turned | Launched | Rel. error p50 / p90 | Abs. error p50 / p90 | Kept | Gained | \|ψ\| p50 / p90 (max) | Stick's own outcome |
+|---|---|---|---|---|---|---|---|---|
+| human, model | 1,985 | 1,363 | 0.01 / 1.26 | 4.46 / 50.24 | 1,197/1,250 | 166/735 | 17.0 / 41.1 (60.0) | limit 1 |
+| human, built-in | 1,985 | 1,418 | 0.01 / 1.15 | 4.39 / 54.59 | 1,257/1,303 | 161/682 | 17.0 / 40.9 (60.0) | limit 1 |
+| AI, model | 9,642 | 6,483 | 0.00 / 0.24 | 6.69 / 70.77 | 6,195/6,491 | 288/3,151 | 6.3 / 20.8 (60.0) | no base contact 7, limit 1 |
+| AI, built-in | 10,737 | 7,518 | 0.00 / 0.22 | 6.77 / 70.57 | 7,230/7,536 | 288/3,201 | 6.4 / 20.8 (50.8) | no base contact 10 |
+
+- |Δelev| from the yaw: p50 0.1–0.2°, p90 0.7–2.0°. |Δspeed|: p50 1.5–1.6 %, p90 5.8–7.2 %.
+- Before the backtracking step, 17 (model) and 15 (built-in) AI lofted drives ended as `no solve`: a turn of −47° to
+  −55° whose first step went to a yaw the law refuses (too fast, over 45 m/s). They now solve, at about half that
+  yaw. The human sets were not affected.
+
+**Outcomes** (runs per ball, boundary %), legacy → D2 → D3:
+
+| Set, bat | Runs/ball | Boundary % | Physical hits |
+|---|---|---|---|
+| human, model | 0.447 → 0.617 → 0.733 | 10.2 → 13.1 → 15.6 | 1,257 → 1,370 of 3,295 |
+| human, built-in | 0.447 → 0.601 → 0.721 | 10.2 → 12.9 → 15.4 | 1,310 → 1,425 of 3,295 |
+| AI, model | 1.106 → 1.247 → 1.350 | 13.3 → 16.4 → 18.7 | |
+| AI, built-in | 1.106 → 1.260 → 1.319 | 13.3 → 17.7 → 18.6 | |
+
+By shot (human, model), runs per ball legacy → D2 → D3:
+- up: lofted 1.561 → 2.396 → 2.561, straight drive 0.230 → 0.244 → 0.378, flick 0.519 → 0.844 → 1.170, punch
+  0.193 → 0.578 → 0.585, cut 0.059 → 0.096 → 0.178, pull 0.170 → 0.074 → 0.311, sweep 0.600 → 0.000 → 1.126;
+- down: cover drive 0.793 → 1.348 → 0.659, hook 0.122 → 0.037 → 0.000.
+
+The sweep now goes where the stick sends it, into the gaps, instead of into the keeper. The cover drive and the hook
+turn from anchors that are already far from the shot's direction (see the absolute error above).
+
+**What changes, ball by ball.** The human sets' records up to the launch are D2's on every ball (grid 7,020, guard
+sweep 780, quick 30 / 144 Hz 312 each, both bats). In each AI match, the first ball whose record differs comes after
+the first ball whose launch differs.
+
+**Timing** (`timingSweep.mjs`, model, D2 → D3): the physical direction still doesn't move with timing (Δdir 0.0 in
+every class). Eligible: perfect 58.6 → 64.2 %, good 57.7 → 62.8, early 71.4 → 70.9, late 42.9 → 53.2. Runs per ball:
+perfect 1.317 → 1.530, good 0.828 → 0.964, early 0.584 → 0.663, late 0.315 → 0.453. `speedSweep.mjs` is the same as
+D2's, apart from its timings.
+
+**The drawn bat** (`stickLive.mjs`, a seeded live match, 60 fps). It covers 9 human turned shots on Hard: lofted
+±50° and ±70°, the sweep's two extremes, the cover drive's and the flick's furthest turn. It also covers 120 balls of
+AI batting on auto-play, with AI sweeps turned −41° to −54°. 100 turned balls in all, 71 launched; 912 frames near
+contact; no console errors.
+- The pose is turned exactly as solved: the swing's pose (`SwingAim.aimBat`) is the unturned one turned by ψ·g about
+  the pivot moved by the aim's shift, to 4.5e-13 mm in every frame. g is the aim's ease, 0.99–1 at contact.
+- The sim's own swing (BatSweep) is turned by ψ·g: fitted over the bat's axes and its handle, middle and toe, within
+  0.0000° in every frame.
+- The drawn bat is the sim's bat, 0 mm, in every frame with the guards off, and there it is turned by ψ·g within
+  0.0000°. At the frame nearest contact (at most 6 ms away) with the guards off (72 balls), θ equals ψ·g and the
+  drawn bat equals the sim's.
+- On 4 of the 71 launched AI balls (a pull turned 0.6°, a pull, two cuts), the frame nearest contact falls 3.6 to
+  4.5 ms from it with a guard weight of 0.07–0.39, and the body guard moves the drawn bat 11 to 151 mm. D2's build
+  does the same in the same test, 2 of 45 launched (72 and 100 mm). At the contact itself both guards are off
+  (P2's contact window).
+- The grip's reach fit (`BatSweep.fitAndPlace`, the bat kept in the hands) and the toe kept above the ground then
+  move the placed bat, as for every aimed swing. So the drawn bat's turn leaves up to 67 mm at the frame nearest
+  contact against a pure turn about the pivot and shift (26 mm where neither swing needed a reach move). Lofted +70°:
+  the unturned swing was pulled in 106.6 mm, the turned one not at all, which leaves 106.6 mm.
+- The pivot is the clip's hips at the contact key. The drawn hips bone is 28 to 357 mm from it at contact, because
+  the aim's body follow moves the body with the hands (the aim's shift of the bat is 59 to 660 mm).
+- Screenshots from above and side-on at the frame nearest contact, for every human case and 8 large AI turns. They
+  show the drawn bat, the same swing with the yaw taken out, both face normals, the pivot, the pivot plus the shift,
+  and the drawn hips.
+
+### Checks (D3)
+
+- Tests: 358/358 on Node 24 (v24.19.0) and on Node 20 (v20.18.2).
+  - `tests/stickAim.test.js` (new, 10 tests) covers:
+    - the yaw's sense against `SwingAim.yawBat`;
+    - the inverted law, on five real contacts: turns of ±5, 20 and 40° solved within 1e-4°, the right sign, the gain
+      between 1 and 2.2;
+    - the limit; no solve; the backtracking step on a real AI contact; determinism, with no `Math.random`;
+    - the hips pivot; `stickTurn` and `gameIntent`;
+    - zero turn giving D2's decision and record, bit for bit, on both bats;
+    - the launch following the stick (within 3° of `want`, slope 0.9–1.1 per group);
+    - a turned swing the gate refuses keeping the legacy ball;
+    - the RNG state untouched by `plan()`, with the stick held or centred;
+    - 30 / 60 / 144 Hz.
+  - `tests/contactIntent.test.js`: the `turn` field.
+  - `tests/aimedSpeed.test.js`: the three mechanical changes only ('game' in its helper is D2's
+    `nominalSpeedIntent`; `GAME_INTENT` is checked to equal D2's intent for a stick at the shot's own direction). Every
+    D2 expectation is unchanged.
+- On linux/amd64 with Node v20.20.2 (the deploy's platform, in Docker):
+  - the stick, intent, D2, equivalence, launch and impact tests pass, 62/62;
+  - the full suite passed 356/358 on the first run and 358/358 on the second. The two failures were the emulated
+    cost tests (the contact search, and `plan()`'s mean under 25 ms with every file running at once); the second
+    passes on its own too.
+- P0 fingerprints: 7/7 the same.
+- `decisionDump.mjs`, byte-identical to the dumps written from D2's code (f9ca210):
+  - `--intent none` (P3C): 99,958 lines;
+  - `--intent d2` (D2 with no turn): 95,639 lines, including the 30 / 144 Hz quick grids and the AI matches;
+  - the P3B launcher: 11,312 lines.
+- `comparePoses.mjs`, D2 (f9ca210) against D3:
+  - legacy: 282/282 identical, 66,421,834 values;
+  - both sides `?batcontact=shadow`, live: 26/26 identical, 7,183,522 values;
+  - both sides `?batcontact=sync`, live: 26/26 identical.
+- Physical mode, both sides `?batcontact=physical`: 2/26 deliveries identical, as expected. The first two are
+  blocks. Ball 2, a straight drive, is turned by the gap `pickGap` chose, and the one continuous match differs from
+  there.
+- 30 / 60 / 144 Hz, quick human grid (`cleanHit.mjs`, 312 balls): the same decisions for every ball on both bats. The
+  launch differs by at most 0.038 m/s (model, 144 Hz; built-in 0.012), where the press or the crease shuffle lands on
+  a different frame. D2 gives 0.012 m/s, with one built-in decision different at 30 Hz.
+- Cost, `plan()` per shot, quiet machine, human grid and stick balls (1,800 decisions per bat):
+
+  | Bat | D2 p50 / p95 / p99 | D3 p50 / p95 / p99 (max) | D3, turned swings only p50 / p99 (max) |
+  |---|---|---|---|
+  | model | 0.75 / 1.69 / 2.44 ms | 1.29 / 3.18 / 3.95 ms (5.59) | 2.35 / 4.23 ms (5.59) |
+  | built-in | 0.72 / 1.50 / 2.10 ms | 1.27 / 3.13 / 3.90 ms (5.54) | 2.26 / 4.35 ms (5.54) |
+
+  A turned swing is planned twice. `plan()` runs once per shot, not per frame.
+- Unchanged: legacy is the default (`contactMode('')`); legacy, shadow and sync; BatImpact, BatSweep, SwingAim,
+  ContactAim, ShotModel, DeliverySim, BattingInput, BattingAI, Animations and MatchView. D3 adds no query flag,
+  control, UI or default.
+
+### Known limits (D3)
+
+- **The anchors.** Absolute error stays large where the unturned swing is far from the shot's direction: flick,
+  pull, hook and cover drive. The cover drive turned to the stick's furthest lean goes to about 99°, behind point.
+  D3 does not correct this, and adds no per-shot offsets.
+- **Model error.** The solve uses the unturned swing's contact. The turned swing meets the ball a little elsewhere, so
+  the launch misses `want`. Relative error p90 in the stick sweep: flick 2.6–3.0°, sweep 0.9°, the rest ≤ 0.3°. In
+  the human grid, up to 4.8° (flick). It is reported, not corrected.
+- **The gate.** In the stick sweep, a turned swing falls to the gate where the unturned one launched for 11 to 14 % of
+  lofted drives (front pad first, pad after impact), 7 % of sweeps and 5 to 6 % of cover drives (unreachable aim).
+  The turn also launches 43 to 44 % of the lofted drives, and 50 to 52 % of the sweeps, that the unturned swing lost.
+- **Gameplay in physical mode.** Runs per ball rise (human 0.617 → 0.733, AI 1.247 → 1.350, model bat) as the stick
+  now finds the gaps.

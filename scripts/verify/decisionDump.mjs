@@ -11,7 +11,7 @@
 // in their last bits between architectures (arm64 macOS and x64 Linux), and so do the launch's numbers (by up to
 // about 1e-10; every discrete result the same). tests/p3cEquivalence.test.js also checks a rounded hash for that.
 //
-//   node scripts/verify/decisionDump.mjs [--quick] [--shapes model,builtin] [--launcher '{}'] [--intent game|none|speed=N] --out dump.jsonl
+//   node scripts/verify/decisionDump.mjs [--quick] [--shapes model,builtin] [--launcher '{}'] [--intent game|d2|none|speed=N] --out dump.jsonl
 //   node scripts/verify/decisionDump.mjs --compare a.jsonl b.jsonl
 import { createWriteStream, readFileSync } from 'node:fs';
 import { CONFIG, SHOT_INPUTS, runCpu, userBall } from '../battingBaseline.mjs';
@@ -62,7 +62,7 @@ if (process.argv.includes('--compare')) {
 const QUICK = process.argv.includes('--quick'), OUT = arg('--out');
 if (!OUT) throw new Error('--out file.jsonl');
 const OPTS = arg('--launcher') ? JSON.parse(arg('--launcher')) : {};
-const INTENT = intentOption(arg('--intent') ?? undefined);   // P3D-D2: game (default), none (P3C) or speed=N
+const INTENT = intentOption(arg('--intent') ?? undefined);   // game (default: D3, speed and stick turn), d2 (speed only), none (P3C) or speed=N
 const SHAPES = (arg('--shapes') || 'model,builtin').split(',');
 const range = ([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const out = createWriteStream(OUT);
