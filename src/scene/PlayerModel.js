@@ -238,7 +238,7 @@ export class PlayerModel {
    * Show a clip at a given time. Changing clip cross-fades from the last pose, each joint turning the short way
    * round (a bowling arm that ended its action at 340° comes back through 360°, not backwards through 180°).
    */
-  play(name, t, dt = 0.016, blendDur = this.blendDur) {
+  play(name, t, dt = 0.016, blendDur = this.blendDur, aimT = null) {
     const clip = getClip(name);
     let fresh = false;
     if (name !== this.clip) {
@@ -253,7 +253,7 @@ export class PlayerModel {
     if (fresh || this.blend === 0) nearestAngles(this.prevPose, this.tmpPose);
     this.clipT = t;
     // a stroke is steered onto the ball; so is the beaten clip that follows it (its feet and body stay where they went)
-    if (this.batAim && (this.batAim.clip === name || ATTACK_AIM[this.batAim.clip]?.beaten === name)) this.aimBat(this.tmpPose, t, name);
+    if (this.batAim && (this.batAim.clip === name || ATTACK_AIM[this.batAim.clip]?.beaten === name)) this.aimBat(this.tmpPose, t, name, aimT ?? t);
     if (this.blend < 1) {
       this.blend = Math.min(1, this.blend + dt / Math.max(0.01, this.blendDur));
       blendPose(this.pose, this.prevPose, this.tmpPose, this.blend * this.blend * (3 - 2 * this.blend));
@@ -597,7 +597,7 @@ export class PlayerModel {
   }
 
   /** Steer a sampled pose with the bat aim (SwingAim.aimBat: the same maths the sim's headless bat model uses). */
-  aimBat(p, t, name = this.batAim.clip) { aimBat(this.batAim, p, t, name); }
+  aimBat(p, t, name = this.batAim.clip, ta = t) { aimBat(this.batAim, p, t, name, ta); }
 
   /** Snap directly to a pose (used by replays). */
   applyPose(p) { copyPose(this.pose, p); this.apply(p); }

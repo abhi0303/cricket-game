@@ -88,15 +88,16 @@ export function aimApplies(a, name) { return !!a && (a.clip === name || ATTACK_A
 
 /**
  * Steer pose p (a sample of clip `name` at clip time t) with aim a, in place.
- * A swing is steered only around contact (a Gaussian in clip time); a defensive block stays where it met the
- * ball, from the downswing until the batter recovers (DEFENCE_AIM), with the body and feet on the ball's line.
+ * A swing is steered only around contact (a Gaussian in the aim's clock ta: the clip time, or for a re-timed stroke
+ * Motion.retimedAimTime); a defensive block stays where it met the ball, from the downswing until the batter
+ * recovers (DEFENCE_AIM), with the body and feet on the ball's line. The feet and body follow the poses (clip time t).
  * The beaten clip after a stroke keeps the stroke's feet and body (ATTACK_AIM) but not its bat.
  */
-export function aimBat(a, p, t, name = a.clip) {
+export function aimBat(a, p, t, name = a.clip, ta = t) {
   if (!p.bat) return;
   const def = DEFENCE_AIM[a.clip], atk = ATTACK_AIM[name];
   const after = name !== a.clip;
-  const g = after ? 0 : def ? window01(t, def.hold) : Math.exp(-0.5 * ((t - a.t) / a.sigma) ** 2);
+  const g = after ? 0 : def ? window01(t, def.hold) : Math.exp(-0.5 * ((ta - a.t) / a.sigma) ** 2);
   if (def && a.high) {
     const k = a.high * g;
     layBack(p.bat, k, def.high);
@@ -108,7 +109,7 @@ export function aimBat(a, p, t, name = a.clip) {
   if (a.twist && g > 0) twistBat(p.bat, a.twist * g);   // the calibrated aim's face correction, eased like the aim
   let dx = a.d[0] * g, dy = a.d[1] * g, dz = a.d[2] * g;
   if (a.miss && t > a.missT && !after) {
-    const k = Math.min(1, (t - a.missT) / 0.05) * Math.exp(-0.5 * ((t - a.t) / (a.sigma * 1.6)) ** 2);
+    const k = Math.min(1, (t - a.missT) / 0.05) * Math.exp(-0.5 * ((ta - a.t) / (a.sigma * 1.6)) ** 2);
     dx += a.miss[0] * k; dy += a.miss[1] * k; dz += a.miss[2] * k;
   }
   for (const k of ['H', 'T']) { p.bat[k][0] += dx; p.bat[k][1] += dy; p.bat[k][2] += dz; }

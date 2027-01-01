@@ -51,6 +51,16 @@ export function retimedClipTime(R, e) {
   return R.tauF + R.pace * (de - R.F);
 }
 
+/**
+ * The clock a re-timed stroke's aim keeps (SwingAim.aimBat's ta: the aim comes on and goes off as a Gaussian in it)
+ * at `e` seconds after the stroke was played: the clip time the legacy swing would show (shotClipTime, at the rate
+ * that brings its contact key to contact) for a swing of the re-timed one's length, counted from the end of its hold.
+ * At contact it reads R.tauC, as the clip does. The re-timed clip rushes through the poses either side of contact
+ * (the bat's middle moves little per clip second there), so on the clip's own clock the aim left the bat within a few
+ * milliseconds of contact and the bat, going back to its unaimed path, caught up with the ball again (P3C-4); on this
+ * clock it comes and goes at the legacy swing's pace.
+ */
+export function retimedAimTime(R, e) { return shotClipTime(e - R.hold, R.tauC / R.Tsw, R.tauC); }
 /** The clip time at which the bat's middle has come `len` along R's path (R.s, increasing), linear between samples. */
 export function tauAtLength(R, len) {
   const s = R.s, n = s.length;

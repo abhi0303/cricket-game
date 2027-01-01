@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planTiming, clipPath, RETIME } from '../src/game/SwingTiming.js';
-import { retimedClipTime, tauAtLength, shotClipTime } from '../src/scene/Motion.js';
+import { retimedClipTime, retimedAimTime, tauAtLength, shotClipTime } from '../src/scene/Motion.js';
 import { BatSweep, newBatFrame } from '../src/game/BatSweep.js';
 import { CONTACT_T } from '../src/scene/Animations.js';
 import { SHOTS } from '../src/game/ShotModel.js';
@@ -107,5 +107,43 @@ test('the plan\'s numbers hold together', () => {
     assert.ok(Math.abs(retimedClipTime(R, T + R.F) - R.tauF) < 1e-6, `${label}: at the follow-through's end`);
     assert.ok(R.F >= RETIME.minFollow - 1e-12 && R.p >= 0 && R.p <= 12, `${label}: F ${R.F} p ${R.p}`);
     assert.ok(Math.abs(retimedClipTime(R, T + R.F + 0.3) - (R.tauF + 0.3 * R.pace)) < 1e-9, `${label}: then at pace`);
+  }
+});
+
+test('the aim\'s clock: the legacy swing\'s from the end of the hold, reading the contact key at contact', () => {
+  for (const clip of CLIPS) for (const T of TS) {
+    const R = planTiming(clip, { t0: 0, tContact: T, rate: CONTACT_T / T }), label = `${clip} T ${T}`;
+    assert.ok(Math.abs(retimedAimTime(R, T) - CONTACT_T) < 1e-12, `${label}: at contact`);
+    let prev = -Infinity;
+    for (let e = 0; e <= T + 0.5; e += 0.001) {
+      const ta = retimedAimTime(R, e);
+      assert.ok(ta >= prev, `${label}: runs forward`);
+      if (e <= R.hold) assert.ok(ta <= 1e-12, `${label}: held, the aim waits (no more of it than at the legacy swing's start)`);
+      // no hold: exactly the legacy clip time (SwingAim.shotRate's rate)
+      if (R.hold === 0) assert.ok(Math.abs(ta - shotClipTime(e, CONTACT_T / T, CONTACT_T)) < 1e-12, `${label}: the legacy clock at ${e}`);
+      prev = ta;
+    }
+  }
+});
+
+test('an aimed re-timed swing is aimed on that clock in the sweep, and at contact is the aimed contact key', () => {
+  const aimFor = clip => ({ clip, d: [0.05, -0.08, 0.06], t: CONTACT_T, sigma: 0.085, miss: null, missT: 0 });
+  for (const clip of CLIPS) for (const T of [0.094, 0.144, 0.25]) {
+    const rate = CONTACT_T / T, aim = aimFor(clip), label = `${clip} T ${T}`;
+    const retime = planTiming(clip, { t0: 0, tContact: T, rate });
+    const s = new BatSweep({ clip, t0: 0, rate, aim, x: 0, z: 0, yaw: 0, scale: 1, missed: false, body: 'fielder', retime });
+    s.at(T, a);
+    s.batAt(clip, CONTACT_T, b, aim, s.shot);
+    assert.ok(Math.hypot(a.H[0] - b.H[0], a.H[1] - b.H[1], a.H[2] - b.H[2]) < 1e-4, `${label}: the aimed key at contact`);
+    // asked by clip time alone (no sim time), the clock is the clip's: the legacy aim
+    assert.equal(s.aimTime(0.13), 0.13);
+    // a swing played at its clip rate (legacy, P3B) keeps the clip's clock
+    const legacy = new BatSweep({ clip, t0: 0, rate, aim, x: 0, z: 0, yaw: 0, scale: 1, missed: false, body: 'fielder' });
+    for (const t of [0.5 * T, T, T + 0.03]) {
+      legacy.at(t, a);
+      const c = legacy.clipAt(t);
+      legacy.batAt(c.clip, c.ct, b, aim, legacy.shot);
+      assert.deepEqual(Array.from(a.H), Array.from(b.H), `${label}: legacy at ${t}`);
+    }
   }
 });

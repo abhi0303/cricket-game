@@ -45,13 +45,15 @@ const FALLBACK_P3B = [
   ['miss', 'pace', 'cut', 0, 1001],
   ['leave', 'pace', 'leave', 0, 1001],
 ];
-const FALLBACK_P3C1 = FALLBACK_P3B.filter(([why]) => why !== 'bat-pad tie' && why !== 'bat re-contact')
-  .concat([['bat re-contact', 'pace', 'cut', -0.025, 1003]]);
+// (the legacy cut's face points down at contact: the ball is driven down along the swing and its edge catches it)
+const FALLBACK_P3C1 = FALLBACK_P3B.filter(([why]) => !['bat-pad tie', 'bat re-contact', 'pad after impact'].includes(why))
+  .concat([['bat re-contact', 'pace', 'cut', -0.025, 1003], ['pad after impact', 'pace', 'pull', 0.025, 1003]]);
 // and with the strokes' own faces (P3C-2, the default): a stroke with its own clip meets the ball elsewhere
 const FALLBACK = [
   ['pad first (front)', 'pace', 'straightDrive', 0, 1002],
   ['pad first (back)', 'pace', 'cut', 0, 1003],
-  ['bat re-contact', 'pace', 'cut', 0, 1011],
+  // a low ball met near the toe with the toe held off the turf until contact: the face, let go, comes up into it again
+  ['bat re-contact', 'spin', 'stepOut', 0, 1022],
   ['pad after impact', 'pace', 'pull', 0.025, 1003],
   ['zone toe', 'spin', 'stepOut', 0, 1003],
   ['edge', 'spin', 'straightDrive', -0.05, 1001],
@@ -64,6 +66,10 @@ const FALLBACK = [
 const P3B_FIXED = [['bat re-contact', 'pace', 'straightDrive', 0, 1001], ['bat-pad tie', 'pace', 'punch', -0.05, 1003]];
 // a ball the P3C-1 swing turned back that the sweep's own face launches (the bat within reach of the ball there)
 const P3C2_FIXED = [['unreachable aim', 'pace', 'sweep', -0.05, 1001]];
+// balls whose bat caught them again when the aim went off on the re-timed clip's clock (P3C-4): it goes off on the
+// legacy swing's (Motion.retimedAimTime), the bat slows after contact, and the ball leaves it (the punch's then meets
+// the front pad: kept, a fallback of its own)
+const P3C4_FIXED = [['eligible', 'pace', 'cut', 0, 1011], ['pad after impact', 'pace', 'punch', 0.05, 1007]];
 
 test('legacy stays the default: no launcher, no physical state, records as before', () => {
   const { record, sim } = legacy('pace', 'straightDrive', 0, 1003);
@@ -190,7 +196,7 @@ test('the AI batting path plans at the press and is legacy\'s up to its first ph
 });
 
 test('the same decision and launch at 30, 60 and 144 Hz', () => {
-  for (const [kind, name, err, seed] of [...CLEAN, ...FALLBACK.map(f => f.slice(1)), ...P3B_FIXED.map(f => f.slice(1)), ...P3C2_FIXED.map(f => f.slice(1))]) {
+  for (const [kind, name, err, seed] of [...CLEAN, ...FALLBACK.map(f => f.slice(1)), ...P3B_FIXED.map(f => f.slice(1)), ...P3C2_FIXED.map(f => f.slice(1)), ...P3C4_FIXED.map(f => f.slice(1))]) {
     const at = hz => ball(kind, name, err, seed, { hz });
     const base = at(60);
     for (const hz of [30, 144]) {
@@ -306,5 +312,19 @@ test('P3C-2: a ball the P3C-1 swing could not reach is met with the sweep\'s own
     const { d } = ball(kind, name, err, seed);
     assert.ok(d.eligible, `${label}: ${d.why}`);
     assert.ok(!d.after.hit && !d.after.pad, `${label}: leaves bat and pads cleanly`);
+  }
+});
+
+test('P3C-4: the aim goes off at the legacy swing\'s pace, so the bat slows after contact and does not catch the ball again', () => {
+  for (const [why, kind, name, err, seed] of P3C4_FIXED) {
+    const label = `${kind} ${name} ${err} ${seed}`;
+    const { d } = ball(kind, name, err, seed);
+    assert.equal(d.eligible ? 'eligible' : d.why, why, label);
+    assert.ok(d.launch && !d.after.hit, `${label}: the bat does not meet it again`);
+    // the bat's middle (the swing as aimed) at contact and over the next 30 ms: it had reached 2.5 to 3 times its
+    // contact speed within 10 ms, the aim going back to the clip's own path behind the ball
+    launcher.sweep.setShot(d.spec);
+    const v = t => Math.hypot(...launcher.sweep.pointVelocity(t, 0.62)), vc = v(d.contact.t);
+    for (let dt = 0.001; dt <= 0.0301; dt += 0.001) assert.ok(v(d.contact.t + dt) <= vc * 1.05, `${label}: ${v(d.contact.t + dt).toFixed(1)} m/s ${(dt * 1000).toFixed(0)} ms after contact (${vc.toFixed(1)} at it)`);
   }
 });

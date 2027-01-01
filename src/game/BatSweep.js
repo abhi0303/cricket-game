@@ -14,7 +14,7 @@
 // / keepBatOffBody / smoothGuard: off within 0.012 of contact for the body and 0.05 for the pads, in clip time), and
 // the crease shuffle's foot offsets unless they are given (shot.feet, or in sync mode the shot's shuffle track).
 import { getClip, emptyPose, CONTACT_T, BEATEN_AT, BEATEN_OF, DEFENCE_AIM } from '../scene/Animations.js';
-import { shotClipTime, retimedClipTime } from '../scene/Motion.js';
+import { shotClipTime, retimedClipTime, retimedAimTime } from '../scene/Motion.js';
 import { LIMB, HIP_HEIGHT, rigOffsets } from '../scene/Rig.js';
 import { BAT_LEN, SWEET, GRIP } from './BatGeometry.js';
 import { aimBat, aimApplies, clamp01 } from './SwingAim.js';
@@ -312,7 +312,7 @@ export class BatSweep {
     const p = this.p;
     getClip(name).sample(ct, p);
     if (!p.bat) return null;
-    if (aimApplies(aim, name)) aimBat(aim, p, ct, name);
+    if (aimApplies(aim, name)) aimBat(aim, p, ct, name, this.aimTime(ct));
     // the crease shuffle's foot offsets (PlayerModel.shuffleFeet): a foot left a little past the body after moving
     // across keeps its offset through the shot; in sync mode they follow the shot's frozen track (CreaseShuffle), at
     // the sim time asked for (at), else the time this clip time is reached before contact
@@ -337,10 +337,28 @@ export class BatSweep {
   /** The bat at sim time t, in the delivery frame. */
   at(t, out = newBatFrame()) {
     const c = this.clipAt(t);
-    this._feetT = t;
+    this._feetT = this._aimT = t;
     const r = this.batAt(c.clip, c.ct, out, this.shot.aim, this.shot);
-    this._feetT = null;
+    this._feetT = this._aimT = null;
     return r;
+  }
+
+  /** The bat at sim time t in root space, steered by aim (a trial one: ContactAim.planAim); the feet as batAt's. */
+  rootAt(t, out, aim) {
+    const c = this.clipAt(t);
+    this._aimT = t;
+    const r = this.batAt(c.clip, c.ct, out, aim, null);
+    this._aimT = null;
+    return r;
+  }
+
+  /**
+   * The aim's clock (SwingAim.aimBat's ta) for clip time ct: a re-timed swing's (Motion.retimedAimTime) at the sim time
+   * asked for (at, rootAt), else ct (at its contact key, CONTACT_T, both clocks agree).
+   */
+  aimTime(ct) {
+    const s = this.shot, R = s?.retime;
+    return R && this._aimT != null ? retimedAimTime(R, this._aimT - s.t0) : ct;
   }
 
   /**

@@ -120,8 +120,7 @@ export function planAim({ sweep, shot, outcome, path, tRelease, tContact, shape 
     sweep.setShot({ ...shot, aim });
     sweep.batAt(shot.clip, CONTACT_T, f, aim);
     const [lx, lz] = local(aim.along, f.y, f.z), h = 1e-4 * (shot.rate || 1);
-    const ca = sweep.clipAt(tContact - 1e-4), A = sweep.batAt(ca.clip, ca.ct, fa, aim);
-    const cb = sweep.clipAt(tContact + 1e-4), B = sweep.batAt(cb.clip, cb.ct, fb, aim);
+    const A = sweep.rootAt(tContact - 1e-4, fa, aim), B = sweep.rootAt(tContact + 1e-4, fb, aim);
     sweep.setShot(keep);
     if (A && B) {
       const P = F => [0, 1, 2].map(i => F.H[i] - F.y[i] * aim.along + F.x[i] * lx + F.z[i] * lz);

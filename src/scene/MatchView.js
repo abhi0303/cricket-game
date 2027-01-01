@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { PlayerModel } from './PlayerModel.js';
 import { CONTACT_T, RELEASE_T, TAKE_CT, TRIGGER_LEAD, BEATEN_AT, BEATEN_OF, PHYSICAL_CLIPS, copyPose, emptyPose } from './Animations.js';
 import { strikerGazeAt, gazeHold } from './Gaze.js';
-import { turnToward, shotClipTime, retimedClipTime } from './Motion.js';
+import { turnToward, shotClipTime, retimedClipTime, retimedAimTime } from './Motion.js';
 import { PITCH } from '../game/BallPhysics.js';
 import { lengthDef } from '../game/PhysicsConfig.js';
 import { BATTER_X, STANCE_Z } from '../game/ShotModel.js';
@@ -511,7 +511,7 @@ export class MatchView {
       if (rebase || jump <= 1) yaw = turnToward(r.rotation.y, p.yaw, dt, TURN_TAU);
     }
     m.setPosition(p.x, p.z, yaw);
-    m.play(p.clip, p.ct, Math.max(dt, 0.001), p.blend);
+    m.play(p.clip, p.ct, Math.max(dt, 0.001), p.blend, p.aimT);
   }
 
   /**
@@ -520,7 +520,7 @@ export class MatchView {
    */
   actorPose(actor, v, t, out = {}) {
     const sim = this.sim;
-    let clip = 'idle', ct = actor.actionT || 0, x = actor.x, z = actor.z, yaw = actor.yaw ?? 0, blend, shuf = null, gaze = null;
+    let clip = 'idle', ct = actor.actionT || 0, x = actor.x, z = actor.z, yaw = actor.yaw ?? 0, blend, shuf = null, gaze = null, aimT = null;
     switch (v.kind) {
       case 'striker':
       case 'nonStriker': {
@@ -538,6 +538,7 @@ export class MatchView {
           // timed to meet the ball at contact, then at a natural pace through the follow-through and the recovery
           const sv = this.shotView;
           clip = sv.clip; ct = sv.retime ? retimedClipTime(sv.retime, t - sv.t0) : shotClipTime(t - sv.t0, sv.rate, CONTACT_T); yaw = Math.PI / 2; blend = sv.blend;
+          if (sv.retime) aimT = retimedAimTime(sv.retime, t - sv.t0);   // the aim's clock (BatSweep.aimTime)
           // the clip moves the body itself (stride, weight transfer, the charge): keep the root where the shot started
           x = gx; z = this.shotAnchorZ(); shuffle = true;
           // played and missed: react once the swing has gone through, on the same feet
@@ -621,7 +622,7 @@ export class MatchView {
       }
       case 'legUmpire': clip = 'umpire'; ct = t; yaw = Math.PI / 2; break;
     }
-    out.clip = clip; out.ct = ct; out.x = x; out.z = z; out.yaw = yaw; out.blend = blend; out.shuffle = shuf;
+    out.clip = clip; out.ct = ct; out.aimT = aimT; out.x = x; out.z = z; out.yaw = yaw; out.blend = blend; out.shuffle = shuf;
     out.watch = WATCH_CLIPS.has(clip) && v.kind !== 'striker';
     out.gaze = gaze; out.gazeW = gaze ? this.gazeW : 0;
     return out;
