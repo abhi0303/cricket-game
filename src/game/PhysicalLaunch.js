@@ -21,6 +21,7 @@ import { planAim } from './ContactAim.js';
 import { CreaseShuffle } from './CreaseShuffle.js';
 import { batImpact, newImpact, launchAngles } from './BatImpact.js';
 import { shotClipFor, shotRate } from './SwingAim.js';
+import { planTiming, clipPath, RETIME } from './SwingTiming.js';
 import { BATTER_X, STANCE_Z } from './ShotModel.js';
 import { simulateBattedBall } from './BallPhysics.js';
 import { playerScale, heightScaleOf } from '../scene/Rig.js';
@@ -37,10 +38,15 @@ const r6 = v => Math.round(v * 1e6) / 1e6;
 const copy3 = a => [a[0], a[1], a[2]];
 
 export class PhysicalLaunch {
-  /** body: the worn body the batters wear ('fielder', or null for the built-in one); shape: the bat drawn. */
-  constructor({ body = 'fielder', shape = 'model' } = {}) {
+  /**
+   * body: the worn body the batters wear ('fielder', or null for the built-in one); shape: the bat drawn; retime: a hit
+   * (clean or edged) is swung re-timed (P3C, SwingTiming: fastest at contact, slowing after it), else at the legacy
+   * clip rate (as P3B).
+   */
+  constructor({ body = 'fielder', shape = 'model', retime = true } = {}) {
     this.body = body;
     this.shape = shape;
+    this.retime = retime;
     this.sweep = new BatSweep();
     this.ball = new PathBall();
     this.after = new PathBall();
@@ -51,6 +57,7 @@ export class PhysicalLaunch {
   /** Every stroke's reach (BatSweep.clipReach), once, ahead of the first shot. */
   warm(body = this.body) {
     for (const name of Object.keys(CLIPS)) if (name.startsWith('shot_') || name.startsWith('beaten')) clipReach(name, body);
+    if (this.retime) for (const name of Object.keys(RETIME.clips)) clipPath(name, body);
     return this;
   }
 
@@ -70,13 +77,19 @@ export class PhysicalLaunch {
     P.shuffle.update((sim.guard || 0) / P.hs, sim.t);
   }
 
-  /** The shot as BatSweep plays it (the view draws the same: MatchView.shadowSpec). */
+  /**
+   * The shot as BatSweep plays it (the view draws the same: MatchView.shadowSpec). A hit's swing is re-timed (retime,
+   * when the launcher re-times); a miss, a leave and a block keep the legacy clip rate.
+   */
   shotSpec(sim, P, track) {
     const sh = sim.shot, o = sh.outcome, clip = shotClipFor(sh.shotId, sh.foot, sh.stepOut);
+    const rate = shotRate(sh.shotId, sh.pressT, sh.contact.t), scale = playerScale(P.id, P.body);
+    const hit = o?.result === 'clean' || o?.result === 'edge';
     return {
-      clip, t0: sh.pressT, rate: shotRate(sh.shotId, sh.pressT, sh.contact.t), aim: null,
-      x: BATTER_X + (sim.guard || 0), z: STANCE_Z, yaw: Math.PI / 2, scale: playerScale(P.id, P.body),
+      clip, t0: sh.pressT, rate, aim: null,
+      x: BATTER_X + (sim.guard || 0), z: STANCE_Z, yaw: Math.PI / 2, scale,
       missed: o?.result === 'miss' && clip !== 'shot_leave', body: P.body, feet: null, shuffle: track,
+      retime: this.retime && hit ? planTiming(clip, { t0: sh.pressT, tContact: sh.contact.t, rate, scale, body: P.body }) : null,
     };
   }
 

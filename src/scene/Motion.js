@@ -27,3 +27,36 @@ export function shotClipTime(e, rate, contactT, { lo = 0.9, hi = 1.5, ease = 0.2
   if (de < T) return contactT + rate * de + (pace - rate) * de * de / (2 * T);
   return contactT + ease + pace * (de - T);
 }
+
+/**
+ * Clip time of a re-timed stroke (P3C, the physical launch's swings: SwingTiming.planTiming builds R) at `e` seconds
+ * after it was played. The clip's own poses in their own order, only played at another speed: the bat's middle moves
+ * along the clip's path (R.s: its length so far, root units, every R.step of clip time) at a speed that grows from
+ * alpha * vc to vc, reached at contact (clip time R.tauC, at e = R.T; a smoothstep, so it is at its most there), after
+ * a hold at the start of the clip (R.hold s) when the shot was played early, or from clip time R.tau0 (length R.s0)
+ * when it was played late (a shorter backswing); then falls away through the follow-through (from vc to vend over
+ * R.F s, as (1 - u)^(p+1)) to clip time R.tauF, and on at R.pace. Continuous, never running backwards.
+ */
+export function retimedClipTime(R, e) {
+  if (e <= R.hold) return R.tau0;
+  if (e <= R.T) {
+    const u = (e - R.hold) / R.Tsw, u3 = u * u * u;
+    return tauAtLength(R, R.s0 + R.Tsw * R.vc * (R.alpha * u + (1 - R.alpha) * (u3 - u3 * u / 2)));
+  }
+  const de = e - R.T;
+  if (de <= R.F) {
+    const u = de / R.F, q = R.p + 1;
+    return tauAtLength(R, R.sC + R.F * (R.vend * u + (R.vc - R.vend) * (1 - Math.pow(1 - u, q)) / q));
+  }
+  return R.tauF + R.pace * (de - R.F);
+}
+
+/** The clip time at which the bat's middle has come `len` along R's path (R.s, increasing), linear between samples. */
+export function tauAtLength(R, len) {
+  const s = R.s, n = s.length;
+  if (len <= s[0]) return 0;
+  if (len >= s[n - 1]) return (n - 1) * R.step;
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (s[m] <= len) lo = m; else hi = m; }
+  return (lo + (len - s[lo]) / (s[hi] - s[lo])) * R.step;
+}

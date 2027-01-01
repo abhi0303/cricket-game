@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { PlayerModel } from './PlayerModel.js';
 import { CONTACT_T, RELEASE_T, TAKE_CT, TRIGGER_LEAD, BEATEN_AT, BEATEN_OF, copyPose, emptyPose } from './Animations.js';
 import { strikerGazeAt, gazeHold } from './Gaze.js';
-import { turnToward, shotClipTime } from './Motion.js';
+import { turnToward, shotClipTime, retimedClipTime } from './Motion.js';
 import { PITCH } from '../game/BallPhysics.js';
 import { lengthDef } from '../game/PhysicsConfig.js';
 import { BATTER_X, STANCE_Z } from '../game/ShotModel.js';
@@ -247,7 +247,9 @@ export class MatchView {
         const blend = Math.min(0.18, 0.4 * (tContact - ev.t) / (sim.deliveryScale || 1));
         // tEnd: when the eyes reach the point of contact (a leave: when the ball passes the bat)
         const tEnd = ev.shotId === 'leave' ? (sim.tBallAtBatter ?? tContact) : tContact;
-        this.shotView = { clip, t0: ev.t, rate, blend, foot: ev.shotId === 'sweep' ? 'front' : ev.foot, stepOut: !!ev.stepOut, planned: !!ev.outcome, tEnd };
+        // physical mode (P3C): a hit's swing re-timed as the sim plays it (SwingTiming), else null (the clip rate)
+        const D = sim.physical?.decision, retime = D?.spec?.clip === clip ? D.spec.retime ?? null : null;
+        this.shotView = { clip, t0: ev.t, rate, retime, blend, foot: ev.shotId === 'sweep' ? 'front' : ev.foot, stepOut: !!ev.stepOut, planned: !!ev.outcome, tEnd };
         // sync mode: the feet's steps through the shot, fixed now (the guard stays where the shot was played from); in
         // physical mode the sim has frozen its own (the striker's feet are drawn from it)
         if (this.tickShuffle && !sim.physical) this.strikerModel()?.freezeShuffle((BATTER_X + (sim.guard || 0)) - BATTER_X, ev.t);
@@ -294,7 +296,7 @@ export class MatchView {
     const aim = a ? { ...a, d: a.d.slice(), miss: a.miss ? a.miss.slice() : null, footFix: a.footFix ? a.footFix.slice() : a.footFix } : null;
     const f = m.shuf?.applied, shuffle = m.shuffleTrack;
     return { clip: sv.clip, t0: sv.t0, rate: sv.rate, aim, x: m.root.position.x, z: m.root.position.z, yaw: m.root.rotation.y, scale: m.root.scale.x,
-      missed, body: m.body ? m.bodyName : null, feet: !shuffle && f ? { L: f.L ? f.L.slice() : null, R: f.R ? f.R.slice() : null } : null, shuffle };
+      missed, body: m.body ? m.bodyName : null, feet: !shuffle && f ? { L: f.L ? f.L.slice() : null, R: f.R ? f.R.slice() : null } : null, shuffle, retime: sv.retime ?? null };
   }
 
   /** At the shot's start: predict the swing as aimed (all of it for a planned shot or a leave). */
@@ -532,7 +534,8 @@ export class MatchView {
         else if (running) { clip = 'runBat'; yaw = actor.yaw ?? 0; ct = t; }
         else if (isStriker && this.shotView && (sim.phase === 'flight' || t - this.shotView.t0 < 2.4) && Math.abs(actor.z - 9) < 2.2) {
           // timed to meet the ball at contact, then at a natural pace through the follow-through and the recovery
-          clip = this.shotView.clip; ct = shotClipTime(t - this.shotView.t0, this.shotView.rate, CONTACT_T); yaw = Math.PI / 2; blend = this.shotView.blend;
+          const sv = this.shotView;
+          clip = sv.clip; ct = sv.retime ? retimedClipTime(sv.retime, t - sv.t0) : shotClipTime(t - sv.t0, sv.rate, CONTACT_T); yaw = Math.PI / 2; blend = sv.blend;
           // the clip moves the body itself (stride, weight transfer, the charge): keep the root where the shot started
           x = gx; z = this.shotAnchorZ(); shuffle = true;
           // played and missed: react once the swing has gone through, on the same feet

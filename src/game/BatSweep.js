@@ -14,7 +14,7 @@
 // / keepBatOffBody / smoothGuard: off within 0.012 of contact for the body and 0.05 for the pads, in clip time), and
 // the crease shuffle's foot offsets unless they are given (shot.feet, or in sync mode the shot's shuffle track).
 import { getClip, emptyPose, CONTACT_T, BEATEN_AT, BEATEN_OF, DEFENCE_AIM } from '../scene/Animations.js';
-import { shotClipTime } from '../scene/Motion.js';
+import { shotClipTime, retimedClipTime } from '../scene/Motion.js';
 import { LIMB, HIP_HEIGHT, rigOffsets } from '../scene/Rig.js';
 import { BAT_LEN, SWEET, GRIP } from './BatGeometry.js';
 import { aimBat, aimApplies, clamp01 } from './SwingAim.js';
@@ -280,7 +280,9 @@ export function clipReach(name, body = 'fielder') {
  * body's size fix), missed whether it is played and missed (the beaten clip takes over after BEATEN_AT), body the worn
  * body ('fielder' by default, as in a match; null for the built-in one), feet the crease shuffle's foot offsets
  * ({ L: [dz, lift], R: [dz, lift] }, PlayerModel.shuf.applied; none when the feet are under the body), or in sync mode
- * shuffle, the shot's frozen shuffle track (CreaseShuffle.freeze: the feet's steps through the shot, by sim time).
+ * shuffle, the shot's frozen shuffle track (CreaseShuffle.freeze: the feet's steps through the shot, by sim time);
+ * retime (optional, the physical launch's: SwingTiming.planTiming), the clip played re-timed (Motion.retimedClipTime)
+ * instead of at rate.
  */
 export class BatSweep {
   constructor(shot = null) {
@@ -296,7 +298,7 @@ export class BatSweep {
   /** The clip and clip time shown at sim time t. */
   clipAt(t, out = this._ct) {
     const s = this.shot;
-    let clip = s.clip, ct = shotClipTime(t - s.t0, s.rate, CONTACT_T);
+    let clip = s.clip, ct = s.retime ? retimedClipTime(s.retime, t - s.t0) : shotClipTime(t - s.t0, s.rate, CONTACT_T);
     if (s.missed && clip !== 'shot_leave' && ct > BEATEN_AT) { clip = BEATEN_OF[clip] || 'beatenBack'; ct -= BEATEN_AT; }
     out.clip = clip; out.ct = ct;
     return out;

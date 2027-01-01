@@ -9,6 +9,8 @@ import { BALL_R } from '../src/game/PhysicsConfig.js';
 import { SHOT_INPUTS, userBall, runCpu, CONFIG } from '../scripts/battingBaseline.mjs';
 
 const launcher = new PhysicalLaunch().warm();
+// the P3B swing (the legacy clip rate, not re-timed): its own fallbacks
+const launcherP3B = new PhysicalLaunch({ retime: false }).warm();
 const input = name => SHOT_INPUTS.find(i => i.name === name);
 
 /** One human-batted ball (battingBaseline.userBall), with the sim kept. */
@@ -23,7 +25,8 @@ const PRE_LAUNCH = ['kind', 'kph', 'len', 'lengthClass', 'lineClass', 'shot', 'f
 const pick = (r, keys) => Object.fromEntries(keys.map(k => [k, r[k]]));
 
 const CLEAN = [['pace', 'straightDrive', 0, 1003], ['pace', 'coverDrive', -0.05, 1002]];
-const FALLBACK = [
+// each fallback with the P3B swing (launcherP3B); the re-timed swing's (P3C) differ where the swing's timing decides
+const FALLBACK_P3B = [
   ['pad first (front)', 'pace', 'straightDrive', 0, 1002],
   ['pad first (back)', 'pace', 'cut', 0, 1003],
   ['bat-pad tie', 'pace', 'punch', -0.05, 1003],
@@ -36,6 +39,11 @@ const FALLBACK = [
   ['miss', 'pace', 'cut', 0, 1001],
   ['leave', 'pace', 'leave', 0, 1001],
 ];
+const FALLBACK = FALLBACK_P3B.filter(([why]) => why !== 'bat-pad tie' && why !== 'bat re-contact')
+  .concat([['bat re-contact', 'pace', 'cut', -0.025, 1003]]);
+// balls the P3B swing turned back that the re-timed one launches: the bat met the ball slowly and caught it again
+// after (bat re-contact), or the slow swing met bat and pad together (bat-pad tie)
+const P3B_FIXED = [['bat re-contact', 'pace', 'straightDrive', 0, 1001], ['bat-pad tie', 'pace', 'punch', -0.05, 1003]];
 
 test('legacy stays the default: no launcher, no physical state, records as before', () => {
   const { record, sim } = legacy('pace', 'straightDrive', 0, 1003);
@@ -79,10 +87,10 @@ test('an eligible clean hit leaves the bat as BatImpact has it, from the contact
   }
 });
 
-test('every fallback keeps the legacy launch, and the ball plays out exactly as legacy', () => {
-  for (const [why, kind, name, err, seed] of FALLBACK) {
-    const label = `${why}: ${kind} ${name} ${err} ${seed}`;
-    const { record, sim, d } = ball(kind, name, err, seed);
+test('every fallback keeps the legacy launch, and the ball plays out exactly as legacy (re-timed and P3B swings)', () => {
+  for (const [why, kind, name, err, seed, L3] of [...FALLBACK, ...FALLBACK_P3B.map(f => [...f, launcherP3B])]) {
+    const label = `${why}: ${kind} ${name} ${err} ${seed}${L3 ? ' (P3B swing)' : ''}`;
+    const { record, sim, d } = ball(kind, name, err, seed, { launcher: L3 || launcher });
     const L = legacy(kind, name, err, seed);
     assert.equal(d.eligible, false, label);
     assert.equal(d.why, why, label);
@@ -162,7 +170,7 @@ test('the AI batting path plans at the press and is legacy\'s up to its first ph
 });
 
 test('the same decision and launch at 30, 60 and 144 Hz', () => {
-  for (const [kind, name, err, seed] of [...CLEAN, ...FALLBACK.map(f => f.slice(1))]) {
+  for (const [kind, name, err, seed] of [...CLEAN, ...FALLBACK.map(f => f.slice(1)), ...P3B_FIXED.map(f => f.slice(1))]) {
     const at = hz => ball(kind, name, err, seed, { hz });
     const base = at(60);
     for (const hz of [30, 144]) {
@@ -202,4 +210,33 @@ test('no NaN or infinite values, speeds within the limit, and plan() cost', () =
   const mean = ms.reduce((s, x) => s + x, 0) / ms.length;
   // loose (the deploy runs these on a shared machine): the measured figures are in scripts/verify/physicalLaunch.mjs
   assert.ok(mean < 25, `plan() ${mean.toFixed(2)} ms on average`);
+});
+
+// ------------------------------------------------------------------ P3C: the re-timed swing
+
+test('P3C: a hit is swung re-timed (fastest at contact), a miss, a leave and a block at the clip rate', () => {
+  const clean = ball('pace', 'straightDrive', 0, 1003).d;
+  assert.ok(clean.spec.retime && clean.spec.retime.clip === 'shot_straightDrive', 'a clean hit');
+  assert.ok(ball('spin', 'straightDrive', -0.05, 1001).d.spec.retime, 'an edge: the same swing');
+  for (const [why, kind, name, err, seed] of [['miss', 'pace', 'cut', 0, 1001], ['block', 'pace', 'defend-front', 0, 1001], ['leave', 'pace', 'leave', 0, 1001]]) {
+    const { d } = ball(kind, name, err, seed);
+    assert.equal(d.why, why);
+    assert.equal(d.spec.retime, null, why);
+  }
+  assert.equal(ball('pace', 'straightDrive', 0, 1003, { launcher: launcherP3B }).d.spec.retime, null, 'retime: false');
+  // the bat at contact: the stroke's contact speed, the contact at the sim's moment as before
+  assert.ok(Math.hypot(...clean.contact.batV) > 15, `bat ${Math.hypot(...clean.contact.batV).toFixed(1)} m/s at contact`);
+  assert.ok(Math.abs(clean.contact.dtMs) <= GATE.dtMs);
+});
+
+test('P3C: balls the P3B swing turned back now leave the bat cleanly, no second bat contact', () => {
+  for (const [why, kind, name, err, seed] of P3B_FIXED) {
+    const label = `${kind} ${name} ${err} ${seed}`;
+    const old = ball(kind, name, err, seed, { launcher: launcherP3B }).d, { d, record } = ball(kind, name, err, seed);
+    assert.equal(old.why, why, `${label}: P3B`);
+    assert.ok(d.eligible, `${label}: ${d.why}`);
+    assert.ok(!d.after.hit && !d.after.pad, `${label}: leaves bat and pads cleanly`);
+    assert.ok(Math.hypot(...d.contact.batV) > 1.5 * Math.hypot(...(old.contact?.batV || [0, 0, 0])), `${label}: a faster bat at contact`);
+    assert.equal(record.used[0], 1);
+  }
 });
