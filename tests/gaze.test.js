@@ -145,7 +145,8 @@ test('how long each kind of stroke keeps the eyes on the contact point', () => {
   assert.equal(gazeHold('shot_defendBack'), GAZE.holdDefend);
   assert.equal(gazeHold('shot_leave'), GAZE.holdLeave);
   assert.equal(gazeHold(null), GAZE.holdLeave);
-  for (const s of ['shot_pull', 'shot_hook', 'shot_sweep']) assert.equal(gazeHold(s), GAZE.holdTurn);
-  for (const s of ['shot_straightDrive', 'shot_coverDrive', 'shot_flick', 'shot_punch', 'shot_cut', 'shot_lofted', 'shot_stepOut']) assert.equal(gazeHold(s), GAZE.holdShot);
+  for (const s of ['shot_pull', 'shot_hook', 'shot_sweep', 'shot_sweepPhys']) assert.equal(gazeHold(s), GAZE.holdTurn);
+  for (const s of ['shot_straightDrive', 'shot_coverDrive', 'shot_flick', 'shot_punch', 'shot_cut', 'shot_lofted', 'shot_stepOut',
+    'shot_punchPhys', 'shot_cutPhys', 'shot_loftedPhys', 'shot_stepOutPhys']) assert.equal(gazeHold(s), GAZE.holdShot);
   assert.ok(GAZE.holdDefend > GAZE.holdShot && GAZE.holdShot > GAZE.holdTurn && GAZE.holdTurn > GAZE.holdLeave, 'a block longest, a leave shortest');
 });

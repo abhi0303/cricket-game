@@ -125,8 +125,9 @@ export function strikerGazeAt(t, tEnd, hold, release = GAZE.release, omega = GAZ
   return out;
 }
 
-/** How long a shot clip keeps the eyes on the point of contact. */
+/** How long a shot clip keeps the eyes on the point of contact (a physical-mode stroke's as its legacy clip's). */
 export function gazeHold(clip) {
+  if (clip && clip.endsWith('Phys')) clip = clip.slice(0, -4);
   if (clip === 'shot_defend' || clip === 'shot_defendBack') return GAZE.holdDefend;
   if (!clip || clip === 'shot_leave') return GAZE.holdLeave;
   if (clip === 'shot_pull' || clip === 'shot_hook' || clip === 'shot_sweep') return GAZE.holdTurn;

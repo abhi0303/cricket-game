@@ -123,7 +123,7 @@ try {
         input: '${name}', err: ${err}, guard: +sim.guard.toFixed(3), tRelease: r6(sim.tRelease), pressRel: r6(sim.shot.pressT - sim.tRelease),
         outcome: res ? { r: res.result, e: res.edgeType || null, timing: res.timing, q: r6(res.quality), launch: res.launch ? [r6(res.launch.speed), r6(res.launch.dir), r6(res.launch.elev)] : null } : null,
         rng: window.__rng, runs: (() => { try { const x = sim.result(); return { runs: x.runs, extra: x.extra || null, out: x.dismissal?.type || null, boundary: x.boundary || null }; } catch { return null; } })(), desc: sim.desc || null,
-        decision: D ? { eligible: D.eligible, why: D.why, aim: !!D.aim, residualMm: D.residualMm ?? null, dtMs: D.contact?.dtMs ?? null, zone: D.contact?.zone ?? null, order: D.contact?.order ?? null, ms: r6(D.ms),
+        decision: D ? { eligible: D.eligible, why: D.why, clip: D.spec?.clip ?? null, drawn: C.sv0?.clip ?? null, aim: !!D.aim, residualMm: D.residualMm ?? null, dtMs: D.contact?.dtMs ?? null, zone: D.contact?.zone ?? null, order: D.contact?.order ?? null, ms: r6(D.ms),
           launch: D.launch ? { v: D.launch.v.map(r6), speed: r6(D.launch.speed), dir: r6(D.launch.dir), elev: r6(D.launch.elev), tRel: r6(D.launch.t - sim.tRelease), e: r6(D.launch.e), mEff: r6(D.launch.mEff), sep: r6(D.launch.separation) } : null } : null,
         used: U ? { physical: U.physical, why: U.why, speed: r6(U.speed), dir: r6(U.dir), elev: r6(U.elev) } : null,
         v0: P ? [r6(P.v[0].x), r6(P.v[0].y), r6(P.v[0].z)] : null,

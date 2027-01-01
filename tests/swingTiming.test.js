@@ -54,7 +54,9 @@ test('the clip time runs forward, continuously, and reaches the contact key at t
     for (let t = 0.001; t <= T + 2.2; t += 0.001) {
       const ct = s.clipAt(t).ct;
       assert.ok(ct >= prev - 1e-12, `${label}: backwards at ${t}`);
-      assert.ok(ct - prev < 0.02, `${label}: a jump of ${ct - prev} at ${t}`);
+      // the most it moves in a ms is at the swing's start: the backlift all but still in the clip (a few mm in its
+      // first 10 ms) while the bat starts at alpha of its contact speed (the lofted drive: 0.019, its own face 0.020)
+      assert.ok(ct - prev < 0.025, `${label}: a jump of ${ct - prev} at ${t}`);
       prev = ct;
     }
     assert.ok(prev > 2, `${label}: on to the end of the clip (${prev})`);

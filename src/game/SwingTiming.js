@@ -35,6 +35,8 @@ export const RETIME = {
   clips: {
     shot_straightDrive: 'straightDrive', shot_coverDrive: 'coverDrive', shot_flick: 'flick', shot_punch: 'punch', shot_cut: 'cut',
     shot_pull: 'pull', shot_hook: 'hook', shot_lofted: 'lofted', shot_stepOut: 'lofted', shot_sweep: 'sweep',
+    // physical mode's own strokes (Animations.PHYSICAL_CLIPS, P3C-2)
+    shot_punchPhys: 'punch', shot_cutPhys: 'cut', shot_loftedPhys: 'lofted', shot_stepOutPhys: 'lofted', shot_sweepPhys: 'sweep',
   },
   speedPerPower: 22, alpha: 0.25, alphaMax: 0.6, tau0Max: 0.15, minFollow: 0.12, tauMax: 0.9, step: 0.0005, restSpeed: 1.5,
 };

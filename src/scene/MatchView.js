@@ -3,7 +3,7 @@
 // and records frames for instant replays. It never changes the simulation.
 import * as THREE from 'three';
 import { PlayerModel } from './PlayerModel.js';
-import { CONTACT_T, RELEASE_T, TAKE_CT, TRIGGER_LEAD, BEATEN_AT, BEATEN_OF, copyPose, emptyPose } from './Animations.js';
+import { CONTACT_T, RELEASE_T, TAKE_CT, TRIGGER_LEAD, BEATEN_AT, BEATEN_OF, PHYSICAL_CLIPS, copyPose, emptyPose } from './Animations.js';
 import { strikerGazeAt, gazeHold } from './Gaze.js';
 import { turnToward, shotClipTime, retimedClipTime } from './Motion.js';
 import { PITCH } from '../game/BallPhysics.js';
@@ -241,14 +241,16 @@ export class MatchView {
         // and aimed at where the ball is then: a hit ball leaves from the face of the bat.
         const lead = Math.max(0.05, ev.lead || 0.14);
         const tContact = ev.tContact ?? ev.t + lead;
-        const clip = shotClipFor(ev.shotId, ev.foot, ev.stepOut);
+        // physical mode (P3C): a clean hit's stroke as the sim plays it, with its own face (PHYSICAL_CLIPS), and its
+        // swing re-timed (SwingTiming); else the legacy clip at the clip rate
+        const D = sim.physical?.decision, legacy = shotClipFor(ev.shotId, ev.foot, ev.stepOut);
+        const clip = D?.spec?.clip && D.spec.clip === PHYSICAL_CLIPS[legacy] ? D.spec.clip : legacy;
         const rate = shotRate(ev.shotId, ev.t, tContact);
         // the blend in from the backlift finishes well before contact, however late the shot was played
         const blend = Math.min(0.18, 0.4 * (tContact - ev.t) / (sim.deliveryScale || 1));
         // tEnd: when the eyes reach the point of contact (a leave: when the ball passes the bat)
         const tEnd = ev.shotId === 'leave' ? (sim.tBallAtBatter ?? tContact) : tContact;
-        // physical mode (P3C): a hit's swing re-timed as the sim plays it (SwingTiming), else null (the clip rate)
-        const D = sim.physical?.decision, retime = D?.spec?.clip === clip ? D.spec.retime ?? null : null;
+        const retime = D?.spec?.clip === clip ? D.spec.retime ?? null : null;
         this.shotView = { clip, t0: ev.t, rate, retime, blend, foot: ev.shotId === 'sweep' ? 'front' : ev.foot, stepOut: !!ev.stepOut, planned: !!ev.outcome, tEnd };
         // sync mode: the feet's steps through the shot, fixed now (the guard stays where the shot was played from); in
         // physical mode the sim has frozen its own (the striker's feet are drawn from it)

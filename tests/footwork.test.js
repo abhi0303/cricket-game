@@ -24,7 +24,7 @@ test('a foot only moves while it is off the ground: no sliding on a planted foot
 test('every stroke, leave and miss walks back into the guard and ends in it (down the pitch after a charge)', () => {
   const guard = sample('stance', 0);
   for (const name of [...SHOTS, ...BEATEN]) {
-    const end = sample(name, getClip(name).dur), at = name.endsWith('stepOut') ? STEP_OUT_END : 0;
+    const end = sample(name, getClip(name).dur), at = /stepOut(Phys)?$/.test(name) ? STEP_OUT_END : 0;
     for (const k of ['ftL', 'ftR']) {
       assert.ok(Math.abs(end[k][0] - at - guard[k][0]) < 0.01 && Math.abs(end[k][1] - guard[k][1]) < 0.01, `${name} ${k} on its mark`);
       assert.ok(!lifted(end[k]), `${name} ${k} down`);
@@ -68,7 +68,9 @@ test('attacking strokes transfer the weight: onto the front foot forward, the ba
 });
 
 test('the charge: three steps down the pitch, planted at contact, body and bat carried with it', () => {
-  const clip = getClip('shot_stepOut'), lofted = getClip('shot_lofted');
+  for (const [name, of] of [['shot_stepOut', 'shot_lofted'], ['shot_stepOutPhys', 'shot_loftedPhys']]) charge(getClip(name), getClip(of));
+});
+function charge(clip, lofted) {
   const L = clip.feet.steps('L').filter(s => s[1] <= CONTACT_T + 1e-9), R = clip.feet.steps('R').filter(s => s[1] <= CONTACT_T + 1e-9);
   assert.equal(L.length, 2, 'front foot out twice');
   assert.equal(R.length, 1, 'back foot skips up once');
@@ -81,7 +83,7 @@ test('the charge: three steps down the pitch, planted at contact, body and bat c
   for (let t = 0; t <= CONTACT_T; t += DT) { const x = clip.shiftAt(t); assert.ok(x >= last - 1e-12, 'never back up the pitch'); last = x; }
   // each foot stays ahead of where it was: no foot steps backwards during the charge
   for (const k of ['ftL', 'ftR']) { let x = -Infinity; for (let t = 0; t <= CONTACT_T; t += DT) { const f = clip.sample(t, emptyPose())[k]; assert.ok(f[0] >= x - 1e-6, `${k} forward only`); x = f[0]; } }
-});
+}
 
 test('aim offsets move a foot only while it is in the air, out before contact and back in the recovery', () => {
   for (const [name, a] of Object.entries(ATTACK_AIM)) {

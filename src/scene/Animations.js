@@ -679,6 +679,68 @@ export const DEFENCE_AIM = {
   },
 };
 
+// the punch and the lofted drive, as frontShot / backShot take them (PHYSICAL_CLIPS: the same with another face)
+const PUNCH = { sweet: [0.0, 0.8, 0.52], axis: [0.22, 1, -0.1], face: [0.72, 0, 0.66],
+  follow: BAT([0.3, 1.3, 0.52], [-0.45, 0.7, -0.4]), followBody: { torso: [14, 18, -6], poleL: [1, 0.6, 0.3], poleR: [0.2, -1, 0.5] } };
+const LOFTED = { stride: FT(0.76, 0.14, 30), sweet: [0.84, 0.36, 0.38], axis: [0.05, 1, -0.04], face: [1, 0.22, 0.05],
+  contactBody: { root: [0.46, -0.17, 0.06], torso: [30, 6, -20], head: [10, 58, -14] },
+  through: BAT([0.9, 1.32, 0.32], [-0.75, -0.65, 0.02]), top: BAT([0.55, 1.72, 0.25], [0.5, -0.85, 0.18]),
+  finishBody: { torso: [8, 28, -12], head: [-14, 40, -6] } };
+
+/**
+ * Keys with more bat keys added (near: [[t, bat], ...]), the body at each as the clip without them (clip) has it.
+ */
+function withBatKeys(keys, clip, near) {
+  return [...keys, ...near.map(([t, bat]) => [t, { ...clip.sample(t, emptyPose()), bat }])].sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Cut: back and across to the line of a ball wide of off stump, the bat high and down onto it. bats: any of the keys'
+ * bats in place of the cut's own ({ up, contact, thru, finish }); near: more bat keys (withBatKeys).
+ */
+function cutShot({ bats = {}, near = [] } = {}) {
+  const feet = { ftR: FT(-0.26, 0.34, 20), ftL: FT(0.16, 0.2, 32, 0.05) };
+  const up = { ...BACKLIFT, ...feet, root: [-0.06, -0.04, 0.14], torso: [12, 0, 4], head: [-6, 70, 0],
+    bat: bats.up || BAT([-0.02, 1.52, 0.3], [0.25, -0.85, -0.45]), poleL: [0.6, 0.2, 0.8], poleR: [-0.8, -0.2, 0.3] };
+  const contact = { ...up, ...feet, root: [-0.1, -0.1, 0.18], hips: [0, 0, 0], torso: [24, -12, 8], head: [6, 64, 4],
+    bat: bats.contact || BATS([-0.1, 0.9, 0.86], [-0.62, 0.32, -0.72], [0.55, -0.45, 0.7]), poleL: [0.3, -0.6, 0.8], poleR: [-0.7, -0.7, 0.2] };
+  const thru = { ...contact, torso: [22, -24, 8], bat: bats.thru || BAT([-0.3, 0.98, 0.42], [0.25, 0.2, -1]), poleL: [0, -0.5, 1], poleR: [-0.9, -0.4, 0] };
+  const finish = { ...thru, torso: [16, -22, 6], head: [-4, 60, 0], bat: bats.finish || BAT([-0.25, 1.3, 0.35], [0.1, -0.7, -0.7]), poleL: [0.2, 0.2, 1], poleR: [-1, -0.2, 0.2] };
+  const t0 = 1.0;
+  const keys = [[0, BACKLIFT], [0.1, up], [CONTACT_T, contact], [0.3, thru], [0.48, finish], [t0, finish], ...recoveryKeys(finish, t0)];
+  let clip = keyed(SHOT_END, keys, { spline: true });
+  if (near.length) clip = keyed(SHOT_END, withBatKeys(keys, clip, near), { spline: true });
+  // the back foot goes back and across to the line of the ball, the front foot follows it across
+  return withFeet(clip, backFeet(FT(-0.26, 0.34, 20), FT(0.16, 0.2, 32, 0.05), { bDown: 0.1, fUp: 0.11, fDown: 0.18, t0 }));
+}
+
+/** Sweep: down on the back knee, front leg bent, bat swept horizontally across the line. bats: as cutShot's. */
+function sweepShot({ bats = {} } = {}) {
+  const legs = { ftL: FT(0.66, 0.22, 25), ftR: FT(R0[0], R0[1], -10, 0.12) };
+  const down = { ...BACKLIFT, ...legs, root: [0.15, -0.3, 0.06], torso: [34, 10, -8], head: [8, 66, -6],
+    bat: bats.down || BAT([0.2, 0.95, 0.4], [0.35, 0.1, -0.9]), poleL: [1, 0, 0.3], poleR: [-0.5, -0.5, 0.5] };
+  const contact = { ...down, ...legs, root: [0.34, -0.5, 0.08], hips: [0, 10, 0], torso: [44, 20, -12], head: [18, 56, -10],
+    bat: bats.contact || BATS([0.92, 0.18, 0.4], [-0.55, 0.3, -0.75], [0.85, 0.1, -0.5]), poleL: [0.6, 0.5, -0.3], poleR: [0, -1, 0.5] };
+  const thru = { ...contact, torso: [38, 40, -6], head: [12, 30, -6], bat: bats.thru || BAT([0.45, 0.6, -0.15], [0.45, 0.2, 0.85]), poleL: [0.6, 0.5, -0.6], poleR: [0.6, -0.6, 0.4] };
+  const finish = { ...thru, torso: [30, 50, -6], bat: bats.finish || BAT([0.25, 0.9, -0.3], [0.45, -0.5, 0.75]) };
+  // up off the knee before walking back
+  const rise = { ...finish, root: [0.3, -0.24, 0.06], torso: [26, 24, -6], head: [0, 50, -6] };
+  const t0 = 1.15;
+  const clip = keyed(SHOT_END + 0.15, [[0, BACKLIFT], [0.1, down], [CONTACT_T, contact], [0.3, thru], [0.5, finish], [0.95, finish], [t0, rise],
+    ...recoveryKeys(rise, t0)], { spline: true });
+  const st = legs.ftL, Rk = (yaw, heel) => FT(R0[0], R0[1], yaw, heel);
+  return withFeet(clip, footTrack([
+    [0, L0, R0],
+    [0.03, FT(L0[0], L0[1], L0[2], 0.03), R0],
+    [0.07, midStep(L0, st, 0.07, 0.6), Rk(-4, 0.04)],
+    [0.13, st, Rk(-8, 0.09)],
+    [CONTACT_T, st, Rk(-10, 0.12)],                 // down on the back knee, the back foot on its toes
+    [0.95, st, Rk(-10, 0.12)],
+    [t0, st, Rk(-4, 0.05)],
+    ...recoverFeet(st, Rk(-4, 0.05), t0 + 0.05),
+  ]));
+}
+
 const SHOT_CLIPS = {
   defend: forwardDefence(),
   defendBack: backDefence(),
@@ -688,53 +750,12 @@ const SHOT_CLIPS = {
   flick: frontShot({ dir: -42, stride: FT(0.68, 0.08, 22), sweet: [0.8, 0.32, 0.24], axis: [0.15, 1, 0.08], face: [0.45, 0, -0.9],
     contactBody: { torso: [34, 0, -20] }, finishBody: { torso: [14, 4, -10], head: [-4, 34, -4] },
     top: BAT([0.36, 1.48, -0.08], [0.55, -0.6, 0.55]) }),
-  punch: backShot({ sweet: [0.0, 0.8, 0.52], axis: [0.22, 1, -0.1], face: [0.72, 0, 0.66],
-    follow: BAT([0.3, 1.3, 0.52], [-0.45, 0.7, -0.4]), followBody: { torso: [14, 18, -6], poleL: [1, 0.6, 0.3], poleR: [0.2, -1, 0.5] } }),
-  cut: (() => {
-    const feet = { ftR: FT(-0.26, 0.34, 20), ftL: FT(0.16, 0.2, 32, 0.05) };
-    const up = { ...BACKLIFT, ...feet, root: [-0.06, -0.04, 0.14], torso: [12, 0, 4], head: [-6, 70, 0],
-      bat: BAT([-0.02, 1.52, 0.3], [0.25, -0.85, -0.45]), poleL: [0.6, 0.2, 0.8], poleR: [-0.8, -0.2, 0.3] };
-    const contact = { ...up, ...feet, root: [-0.1, -0.1, 0.18], hips: [0, 0, 0], torso: [24, -12, 8], head: [6, 64, 4],
-      bat: BATS([-0.1, 0.9, 0.86], [-0.62, 0.32, -0.72], [0.55, -0.45, 0.7]), poleL: [0.3, -0.6, 0.8], poleR: [-0.7, -0.7, 0.2] };
-    const thru = { ...contact, torso: [22, -24, 8], bat: BAT([-0.3, 0.98, 0.42], [0.25, 0.2, -1]), poleL: [0, -0.5, 1], poleR: [-0.9, -0.4, 0] };
-    const finish = { ...thru, torso: [16, -22, 6], head: [-4, 60, 0], bat: BAT([-0.25, 1.3, 0.35], [0.1, -0.7, -0.7]), poleL: [0.2, 0.2, 1], poleR: [-1, -0.2, 0.2] };
-    const t0 = 1.0;
-    const clip = keyed(SHOT_END, [[0, BACKLIFT], [0.1, up], [CONTACT_T, contact], [0.3, thru], [0.48, finish], [t0, finish], ...recoveryKeys(finish, t0)], { spline: true });
-    // the back foot goes back and across to the line of the ball, the front foot follows it across
-    return withFeet(clip, backFeet(FT(-0.26, 0.34, 20), FT(0.16, 0.2, 32, 0.05), { bDown: 0.1, fUp: 0.11, fDown: 0.18, t0 }));
-  })(),
+  punch: backShot(PUNCH),
+  cut: cutShot(),
   pull: pullShot({}),
   hook: pullShot({ high: true }),
-  lofted: frontShot({ stride: FT(0.76, 0.14, 30), sweet: [0.84, 0.36, 0.38], axis: [0.05, 1, -0.04], face: [1, 0.22, 0.05],
-    contactBody: { root: [0.46, -0.17, 0.06], torso: [30, 6, -20], head: [10, 58, -14] },
-    through: BAT([0.9, 1.32, 0.32], [-0.75, -0.65, 0.02]), top: BAT([0.55, 1.72, 0.25], [0.5, -0.85, 0.18]),
-    finishBody: { torso: [8, 28, -12], head: [-14, 40, -6] } }),
-  sweep: (() => {
-    // down on the back knee, front leg bent, bat swept horizontally across the line
-    const legs = { ftL: FT(0.66, 0.22, 25), ftR: FT(R0[0], R0[1], -10, 0.12) };
-    const down = { ...BACKLIFT, ...legs, root: [0.15, -0.3, 0.06], torso: [34, 10, -8], head: [8, 66, -6],
-      bat: BAT([0.2, 0.95, 0.4], [0.35, 0.1, -0.9]), poleL: [1, 0, 0.3], poleR: [-0.5, -0.5, 0.5] };
-    const contact = { ...down, ...legs, root: [0.34, -0.5, 0.08], hips: [0, 10, 0], torso: [44, 20, -12], head: [18, 56, -10],
-      bat: BATS([0.92, 0.18, 0.4], [-0.55, 0.3, -0.75], [0.85, 0.1, -0.5]), poleL: [0.6, 0.5, -0.3], poleR: [0, -1, 0.5] };
-    const thru = { ...contact, torso: [38, 40, -6], head: [12, 30, -6], bat: BAT([0.45, 0.6, -0.15], [0.45, 0.2, 0.85]), poleL: [0.6, 0.5, -0.6], poleR: [0.6, -0.6, 0.4] };
-    const finish = { ...thru, torso: [30, 50, -6], bat: BAT([0.25, 0.9, -0.3], [0.45, -0.5, 0.75]) };
-    // up off the knee before walking back
-    const rise = { ...finish, root: [0.3, -0.24, 0.06], torso: [26, 24, -6], head: [0, 50, -6] };
-    const t0 = 1.15;
-    const clip = keyed(SHOT_END + 0.15, [[0, BACKLIFT], [0.1, down], [CONTACT_T, contact], [0.3, thru], [0.5, finish], [0.95, finish], [t0, rise],
-      ...recoveryKeys(rise, t0)], { spline: true });
-    const st = legs.ftL, Rk = (yaw, heel) => FT(R0[0], R0[1], yaw, heel);
-    return withFeet(clip, footTrack([
-      [0, L0, R0],
-      [0.03, FT(L0[0], L0[1], L0[2], 0.03), R0],
-      [0.07, midStep(L0, st, 0.07, 0.6), Rk(-4, 0.04)],
-      [0.13, st, Rk(-8, 0.09)],
-      [CONTACT_T, st, Rk(-10, 0.12)],                 // down on the back knee, the back foot on its toes
-      [0.95, st, Rk(-10, 0.12)],
-      [t0, st, Rk(-4, 0.05)],
-      ...recoverFeet(st, Rk(-4, 0.05), t0 + 0.05),
-    ]));
-  })(),
+  lofted: frontShot(LOFTED),
+  sweep: sweepShot(),
   // The leave: back and across, bat up out of the way, head still and watching the ball through, then the head turns
   // to see it into the keeper's gloves and the batter walks back into the guard.
   leave: (() => {
@@ -760,8 +781,7 @@ const SHOT_CLIPS = {
  * walks on to stand STEP_OUT_END m out, where the sim has him after the shot. The feet are planted between steps.
  */
 export const STEP_OUT = 1.15, STEP_OUT_END = 1.9;
-SHOT_CLIPS.stepOut = (() => {
-  const lofted = SHOT_CLIPS.lofted;
+function stepOutFrom(lofted) {
   // how far down the pitch the body has come (root x, added to the lofted drive's own weight transfer)
   const sh = [[0, 0], [0.035, 0.12], [0.07, 0.42], [0.125, 0.84], [0.175, 1.08], [CONTACT_T, STEP_OUT], [0.95, STEP_OUT]];
   const shiftAt = monoCurve(sh);
@@ -801,7 +821,39 @@ SHOT_CLIPS.stepOut = (() => {
       return out;
     },
   };
-})();
+}
+SHOT_CLIPS.stepOut = stepOutFrom(SHOT_CLIPS.lofted);
+
+/**
+ * P3C-2: the strokes the physical launch plays (PhysicalLaunch, physical mode only), the clip each stroke is played
+ * with there. The same strokes, the body and the feet as they are, with the face at contact re-authored: turned square
+ * to where the stroke sends the ball. An impact keeps the ball's speed along the face (BatImpact), so the face has to
+ * point along the change in the ball's velocity, from the one it arrives with to the one the stroke gives it
+ * (ShotModel's direction and elevation): a sweep's face fine on the leg side, a punch's and a lofted drive's squarer
+ * (the lofted drive's laid back, up at the loft, the hands a little behind the ball), a cut's facing point with the
+ * toe down towards gully. The legacy clips stay as they are (the legacy launch, the shadow and the sync modes).
+ */
+const FACES = {
+  punch: { axis: [0.081, 0.988, -0.132], face: [0.969, -0.047, 0.242] },
+  lofted: { axis: [-0.3, 0.953, -0.043], face: [0.954, 0.301, 0] },
+  sweep: BATS([0.92, 0.18, 0.4], [-0.771, 0.327, -0.547], [0.573, -0.017, -0.819]),
+  // the cut: its own swing comes down onto the ball (the face would go across it, not through it), so the swing
+  // is re-authored too: the blade comes down on the off side with the toe back towards gully (0.15), then is swept
+  // round the hands, out towards point through the ball, the hands within reach (BatSweep.fitAndPlace) all the way
+  cut: {
+    pre: BAT([0.186, 1.46, 0.381], [0.92, 0.36, 0.157], [-0.024, -0.348, 0.937]),
+    contact: BAT([0.206, 1.26, 0.441], [0.72, 0.499, -0.482], [0.573, -0.035, 0.819]),
+    thru: BAT([0.166, 1.21, 0.421], [0.41, 0.467, -0.783], [0.823, 0.179, 0.538]),
+  },
+};
+SHOT_CLIPS.punchPhys = backShot({ ...PUNCH, ...FACES.punch });
+SHOT_CLIPS.cutPhys = cutShot({ bats: { contact: FACES.cut.contact, thru: FACES.cut.thru }, near: [[0.15, FACES.cut.pre]] });
+SHOT_CLIPS.loftedPhys = frontShot({ ...LOFTED, ...FACES.lofted });
+SHOT_CLIPS.sweepPhys = sweepShot({ bats: { contact: FACES.sweep } });
+SHOT_CLIPS.stepOutPhys = stepOutFrom(SHOT_CLIPS.loftedPhys);
+/** The clip a stroke is played with in physical mode (P3C-2), by its legacy clip. */
+export const PHYSICAL_CLIPS = { shot_punch: 'shot_punchPhys', shot_cut: 'shot_cutPhys', shot_lofted: 'shot_loftedPhys', shot_sweep: 'shot_sweepPhys', shot_stepOut: 'shot_stepOutPhys' };
+const STEP_OUTS = ['stepOut', 'stepOutPhys'];
 
 // Played and missed: the bat comes up out of the way (towards point, clear of the helmet), the head turns to look
 // back at the keeper, then the batter walks back into the guard. One per stroke, starting from where that stroke is
@@ -825,8 +877,7 @@ function beatenFrom(shot) {
 export const BEATEN_OF = {};
 for (const k of Object.keys(SHOT_CLIPS)) if (k !== 'leave') BEATEN_OF['shot_' + k] = 'beaten_' + k;
 // the charge: played and missed well down the pitch (the keeper may stump him): same, from where he got to
-const beatenStepOut = (() => {
-  const shot = SHOT_CLIPS.stepOut;
+function beatenStepOutFrom(shot) {
   const from = shot.sample(BEATEN_AT, emptyPose());
   const L = from.ftL.slice(), R = from.ftR.slice(), at = STEP_OUT_END;
   const up = { ...from, torso: [10, -4, -4], head: [-4, 140, -4],
@@ -835,9 +886,9 @@ const beatenStepOut = (() => {
   const t0 = 1.05;
   const clip = keyed(SHOT_END + 0.2, [[0, from], [0.32, up], [0.8, look], [t0, look], ...recoveryKeys(look, t0, { at, dur: 1.1 })], { spline: true });
   return withFeet(clip, footTrack([[0, L, R], [t0, L, R], ...recoverFeet(L, R, t0 + 0.05, { first: 'R', at, dur: 1.1 })]));
-})();
+}
 const BEATEN_CLIPS = {};
-for (const k of Object.keys(SHOT_CLIPS)) if (k !== 'leave') BEATEN_CLIPS['beaten_' + k] = k === 'stepOut' ? beatenStepOut : beatenFrom(SHOT_CLIPS[k]);
+for (const k of Object.keys(SHOT_CLIPS)) if (k !== 'leave') BEATEN_CLIPS['beaten_' + k] = STEP_OUTS.includes(k) ? beatenStepOutFrom(SHOT_CLIPS[k]) : beatenFrom(SHOT_CLIPS[k]);
 // the generic ones (kept for anything that asks for them by name)
 const BEATEN_FRONT = { ftL: FT(0.66, 0.15, 30), ftR: FT(-0.2, 0.05, 15, 0.05), root: [0.3, -0.14, 0.05] };
 const BEATEN_BACK = { ...BACKFOOT };
@@ -851,7 +902,7 @@ function beatenClip(feet) { return beatenFrom(keyed(1, [[0, { ...STANCE, ...feet
  */
 export const ATTACK_AIM = {};
 {
-  const FRONT_SHOTS = ['straightDrive', 'coverDrive', 'flick', 'lofted', 'sweep', 'stepOut'];
+  const FRONT_SHOTS = ['straightDrive', 'coverDrive', 'flick', 'lofted', 'sweep', 'stepOut', 'loftedPhys', 'sweepPhys', 'stepOutPhys'];
   const share = { L: FRONT_SHOTS, R: [] };
   const prof = (clip, front) => {
     const steps = { L: clip.feet.steps('L'), R: clip.feet.steps('R') };

@@ -25,7 +25,7 @@ import { planTiming, clipPath, RETIME } from './SwingTiming.js';
 import { BATTER_X, STANCE_Z } from './ShotModel.js';
 import { simulateBattedBall } from './BallPhysics.js';
 import { playerScale, heightScaleOf } from '../scene/Rig.js';
-import { CLIPS, DEFENCE_AIM } from '../scene/Animations.js';
+import { CLIPS, DEFENCE_AIM, PHYSICAL_CLIPS } from '../scene/Animations.js';
 
 /**
  * The gate: a bat and pad touch closer than tieMs is a tie; the contact must be within dtMs of the sim's contact time
@@ -41,12 +41,14 @@ export class PhysicalLaunch {
   /**
    * body: the worn body the batters wear ('fielder', or null for the built-in one); shape: the bat drawn; retime: a hit
    * (clean or edged) is swung re-timed (P3C, SwingTiming: fastest at contact, slowing after it), else at the legacy
-   * clip rate (as P3B).
+   * clip rate (as P3B); faces: a clean hit is played with the stroke's physical-mode clip (P3C-2,
+   * Animations.PHYSICAL_CLIPS: its face at contact re-authored), else with the legacy clip.
    */
-  constructor({ body = 'fielder', shape = 'model', retime = true } = {}) {
+  constructor({ body = 'fielder', shape = 'model', retime = true, faces = true } = {}) {
     this.body = body;
     this.shape = shape;
     this.retime = retime;
+    this.faces = faces;
     this.sweep = new BatSweep();
     this.ball = new PathBall();
     this.after = new PathBall();
@@ -82,7 +84,9 @@ export class PhysicalLaunch {
    * when the launcher re-times); a miss, a leave and a block keep the legacy clip rate.
    */
   shotSpec(sim, P, track) {
-    const sh = sim.shot, o = sh.outcome, clip = shotClipFor(sh.shotId, sh.foot, sh.stepOut);
+    const sh = sim.shot, o = sh.outcome, legacy = shotClipFor(sh.shotId, sh.foot, sh.stepOut);
+    // a clean hit's stroke with its own face (Animations.PHYSICAL_CLIPS, when the launcher re-authors the faces)
+    const clip = this.faces && o?.result === 'clean' ? PHYSICAL_CLIPS[legacy] || legacy : legacy;
     const rate = shotRate(sh.shotId, sh.pressT, sh.contact.t), scale = playerScale(P.id, P.body);
     const hit = o?.result === 'clean' || o?.result === 'edge';
     return {
