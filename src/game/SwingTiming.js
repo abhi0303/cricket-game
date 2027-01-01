@@ -28,14 +28,15 @@ import { SHOTS } from './ShotModel.js';
  * (ShotModel.SHOTS: 0.74 sweep .. 1.14 lofted drive), so 16 to 25 m/s; alpha: the speed at the start of the swing as
  * a share of that, and alphaMax the most a late shot starts with before its backswing is cut short, tau0Max the
  * furthest into the clip it may start; minFollow: the follow-through lasts at least this (s), tauMax: and ends by
- * this clip time.
+ * this clip time; step: the clip path's sampling (clip s: fine enough that its linear inverse keeps the bat within
+ * about 1 % of the planned speed where the bat's speed in the clip changes fast).
  */
 export const RETIME = {
   clips: {
     shot_straightDrive: 'straightDrive', shot_coverDrive: 'coverDrive', shot_flick: 'flick', shot_punch: 'punch', shot_cut: 'cut',
     shot_pull: 'pull', shot_hook: 'hook', shot_lofted: 'lofted', shot_stepOut: 'lofted', shot_sweep: 'sweep',
   },
-  speedPerPower: 22, alpha: 0.25, alphaMax: 0.6, tau0Max: 0.15, minFollow: 0.12, tauMax: 0.9, step: 0.001, restSpeed: 1.5,
+  speedPerPower: 22, alpha: 0.25, alphaMax: 0.6, tau0Max: 0.15, minFollow: 0.12, tauMax: 0.9, step: 0.0005, restSpeed: 1.5,
 };
 
 const PATHS = new Map();   // "body|clip" -> { s, step, n, tauF, sC, sF, vF }
